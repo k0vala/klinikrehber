@@ -4,6 +4,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import {
@@ -564,7 +565,7 @@ function openBrowser(url) {
   }
 }
 
-async function listenLocalWithFallback(server, startPort) {
+async function listenLocalWithFallback(server, startPort, bindHost = '127.0.0.1') {
   for (let port = startPort; port < startPort + 20; port++) {
     try {
       await new Promise((resolve, reject) => {
@@ -578,7 +579,7 @@ async function listenLocalWithFallback(server, startPort) {
         };
         server.once('error', onError);
         server.once('listening', onListening);
-        server.listen(port, '127.0.0.1');
+        server.listen(port, bindHost);
       });
       return port;
     } catch (err) {
@@ -604,7 +605,7 @@ server.keepAliveTimeout = 65000;
 const startPort = Number.parseInt(process.env.PORT || '4173', 10) || 4173;
 const host = String(process.env.HOST || (PUBLIC_MODE ? '0.0.0.0' : '127.0.0.1')).trim() || '127.0.0.1';
 try {
-  const port = PUBLIC_MODE ? await listenPublic(server, startPort, host) : await listenLocalWithFallback(server, startPort);
+  const port = PUBLIC_MODE ? await listenPublic(server, startPort, host) : await listenLocalWithFallback(server, startPort, host);
   const displayHost = host === '0.0.0.0' ? 'localhost' : host;
   const url = `http://${displayHost}:${port}`;
   const cfg = loadConfig();
@@ -612,6 +613,15 @@ try {
   console.log('');
   console.log('  KlinikRehber çalışıyor');
   console.log(`  → ${PUBLIC_MODE ? `http://${host}:${port} (herkese açık mod)` : url}`);
+  if (host === '0.0.0.0') {
+    for (const list of Object.values(os.networkInterfaces())) {
+      for (const ni of list || []) {
+        if (ni.family === 'IPv4' && !ni.internal && !ni.address.startsWith('169.254.')) {
+          console.log(`  → http://${ni.address}:${port} (aynı Wi-Fi / yerel ağ)`);
+        }
+      }
+    }
+  }
   console.log(`  Veri klasörü: ${DATA_DIR}`);
   console.log(`  Mod: ${PUBLIC_MODE ? 'herkese açık (hesap + kullanıcı başına veri)' : 'yerel (tek kullanıcı)'}`);
   console.log(`  AI sağlayıcısı: ${pc.provider} · ${pc.model}${pc.configured ? ' (hazır)' : ' (yapılandırılmadı - yerel güvenlik modu)'}`);
