@@ -5,6 +5,7 @@ import { interpretLabs } from '/shared/labs.mjs';
 import { icon, BRAND_SVG } from '/js/icons.js';
 import { escapeHtml as esc, renderMarkdown, stripMarkdown } from '/js/markdown.js';
 import { SAMPLES } from '/js/samples.js';
+import { parseVoiceDictation, normalizeVoiceText } from '/shared/voice.mjs';
 
 const LS_PROFILE = 'klinik_rehber_profile_v1';
 const LS_LAST_CASE = 'klinik_rehber_last_case_v1';
@@ -51,6 +52,7 @@ const state = {
   caseQuery: '',
   copyText: '',
   lastFailedMode: null,
+  ratingBusy: false,
   pendingImages: [],
   initialImages: [],
   modalImage: '',
@@ -76,6 +78,24 @@ let abortController = null;
 let elapsedTimer = null;
 let draftSaveTimer = null;
 let profileSaveTimer = null;
+
+const LS_VOICE_AUTO = 'klinik_rehber_voice_auto_v1';
+function loadVoiceAuto() { try { return localStorage.getItem(LS_VOICE_AUTO) !== '0'; } catch { return true; } }
+const voice = {
+  enabled: false,
+  listening: false,
+  scope: 'initial',
+  finalText: '',
+  interimText: '',
+  basePatient: null,
+  baseFollowup: '',
+  autoRun: loadVoiceAuto(),
+  error: '',
+  silenceTimer: null,
+  restartTimer: null,
+  recognition: null,
+  lastSummary: ''
+};
 
 // ——— Yardımcılar ————————————————————————————————————————————————
 
@@ -205,6 +225,7 @@ function renderTopbar() {
     <div class="tb-actions">
       <button type="button" class="btn btn-primary btn-sm" data-action="new-case">${icon('plus')} <span>Yeni hasta</span></button>
       <button type="button" class="btn btn-ghost btn-sm" data-action="open-cases" title="Kayıtlı vakalar">${icon('clipboard')} <span class="btn-label">Vakalar</span> <span class="count-badge" id="caseCountBadge">${state.cases.length}</span></button>
+      <button type="button" class="icon-btn voice-top-btn ${voice.enabled ? 'active' : ''}" data-action="voice-toggle" title="${voice.enabled ? 'Sesli mod açık — kapat' : 'Sesli modu başlat (eller serbest)'}" aria-label="Sesli mod" aria-pressed="${voice.enabled ? 'true' : 'false'}">${icon('mic')}</button>
       ${state.auth?.authRequired && state.auth.user ? `<button type="button" class="user-chip" data-action="open-settings" title="${esc(state.auth.user.email)} — Hesap ve ayarlar">${icon('user')} <span class="user-chip-text">${esc(state.auth.user.name || state.auth.user.email)}</span></button><button type="button" class="icon-btn" data-action="logout" title="Çıkış yap" aria-label="Çıkış yap">${icon('logout')}</button>` : ''}
       <button type="button" class="icon-btn" data-action="toggle-theme" title="${state.theme === 'light' ? 'Siyah temaya geç' : 'Beyaz temaya geç'}" aria-label="Tema değiştir">${icon(state.theme === 'light' ? 'moon' : 'sun')}</button>
       <button type="button" class="icon-btn" data-action="open-settings" title="Ayarlar" aria-label="Ayarlar">${icon('sliders')}</button>
@@ -496,28 +517,31 @@ function renderPatientForm() {
   const err = state.error ? `<div class="form-error" role="alert">${icon('alert')}<div class="err-body"><div>${esc(state.error)}</div>${retryBtn}</div></div>` : '';
   const sexOpts = [['', 'Seçiniz'], ['female', 'Kadın'], ['male', 'Erkek'], ['other', 'Diğer']].map(([val, label]) => `<option value="${val}" ${p.sex === val ? 'selected' : ''}>${label}</option>`).join('');
   const pregOpts = [['bilinmiyor', 'Gebelik?'], ['yok', 'Gebelik yok'], ['var', 'Gebe'], ['emzirme', 'Emziriyor']].map(([val, label]) => `<option value="${val}" ${(p.pregnancy || 'bilinmiyor') === val ? 'selected' : ''}>${label}</option>`).join('');
-  const vit = (id, label, placeholder, wide = false) => `<div class="vf ${wide ? 'wide' : ''}"><label for="${id}">${label}</label><input id="${id}" type="number" step="any" inputmode="decimal" placeholder="${placeholder}" value="${esc(v[id.replace(/^v-/, '')] ?? '')}"></div>`;
+  const vit = (id, label, wide = false) => `<div class="vf ${wide ? 'wide' : ''}"><label for="${id}">${label}</label><input id="${id}" type="number" step="any" inputmode="decimal" value="${esc(v[id.replace(/^v-/, '')] ?? '')}"></div>`;
   const titleValue = isAutoCaseTitle(state.caseData?.title) ? '' : state.caseData?.title || '';
   return `<form id="caseForm" class="quick-card" novalidate>
     ${err}
     <div class="case-title-field">
       <label for="f-caseTitle">Vaka / hasta adı <span>${state.auth?.authRequired ? 'opsiyonel · yalnızca siz görürsünüz, AI’a gönderilmez' : 'opsiyonel · bu bilgisayarda saklanır, AI’a gönderilmez'}</span></label>
-      <input id="f-caseTitle" class="input" type="text" maxlength="140" autocomplete="off" placeholder="Ör. Ayşe Yılmaz — boğaz ağrısı" value="${esc(titleValue)}">
+      <input id="f-caseTitle" class="input" type="text" maxlength="140" autocomplete="off" value="${esc(titleValue)}">
     </div>
     <div class="quick-row">
-      <div class="qf qf-age"><label for="f-age">Yaş</label><input id="f-age" class="input" type="number" min="0" max="130" inputmode="numeric" placeholder="45" value="${esc(p.age)}"></div>
+      <div class="qf qf-age"><label for="f-age">Yaş</label><input id="f-age" class="input" type="number" min="0" max="130" inputmode="numeric" value="${esc(p.age)}"></div>
       <div class="qf qf-sex"><label for="f-sex">Cinsiyet</label><select id="f-sex" class="select">${sexOpts}</select></div>
       <div class="qf qf-preg ${isFemale ? '' : 'hidden'}" id="pregnancyField"><label for="f-pregnancy">Gebelik / laktasyon</label><select id="f-pregnancy" class="select">${pregOpts}</select></div>
-      ${vit('v-temp', 'Ateş °C', '36.8')}
-      ${vit('v-sbp', 'Sistolik', '120', true)}
-      ${vit('v-dbp', 'Diyastolik', '80', true)}
-      ${vit('v-hr', 'Nabız', '80')}
-      ${vit('v-rr', 'Solunum', '16')}
-      ${vit('v-spo2', 'SpO2 %', '98')}
+      ${vit('v-temp', 'Ateş °C')}
+      ${vit('v-sbp', 'Sistolik', true)}
+      ${vit('v-dbp', 'Diyastolik', true)}
+      ${vit('v-hr', 'Nabız')}
+      ${vit('v-rr', 'Solunum')}
+      ${vit('v-spo2', 'SpO2 %')}
     </div>
     <div class="quick-story-wrap">
-      <label class="sr-label" for="f-complaints">Anamnez</label>
-      <textarea id="f-complaints" class="quick-story" placeholder="Anamnez, muayene bulguları, varsa tetkik/görüntüleme sonucu… Örn: 45 yaş erkek, 2 gündür ateş, öksürük, sağ yan göğüs ağrısı; balgam var, nefes darlığı yok.">${esc(p.complaints)}</textarea>
+      <div class="quick-story-head">
+        <label class="quick-story-label" for="f-complaints">Anamnez, muayene, tetkikler</label>
+        <button type="button" class="btn btn-ghost btn-sm voice-inline-btn ${voice.enabled ? 'active' : ''}" data-action="voice-toggle" aria-pressed="${voice.enabled ? 'true' : 'false'}" title="Eller serbest sesli modu aç/kapat">${icon('mic')} <span class="voice-btn-label">${voice.enabled ? (voice.listening ? 'Dinleniyor…' : 'Sesli mod açık') : 'Sesle doldur'}</span></button>
+      </div>
+      <textarea id="f-complaints" class="quick-story" aria-label="Anamnez, muayene, tetkikler">${esc(p.complaints)}</textarea>
     </div>
     <div class="attach-row">
       <label class="btn btn-ghost btn-sm attach-btn" for="initialPhotoInput">${icon('camera')} Tetkik / görüntüleme fotoğrafı ekle</label>
@@ -528,8 +552,8 @@ function renderPatientForm() {
     <details class="more-fields" ${p.history || p.knownDiagnosis ? 'open' : ''}>
       <summary>Özgeçmiş, ilaçlar, alerjiler, bilinen tanı <span>(opsiyonel)</span></summary>
       <div class="more-grid">
-        <textarea id="f-history" class="textarea" rows="2" placeholder="Kronik hastalıklar, düzenli ilaçlar, alerjiler, sigara/alkol…">${esc(p.history)}</textarea>
-        <input id="f-known" class="input" type="text" maxlength="2000" placeholder="Bilinen tanı / ön değerlendirme" value="${esc(p.knownDiagnosis)}">
+        <div class="field"><label class="field-label" for="f-history">Özgeçmiş, ilaçlar, alerjiler</label><textarea id="f-history" class="textarea" rows="2">${esc(p.history)}</textarea></div>
+        <div class="field"><label class="field-label" for="f-known">Bilinen tanı / ön değerlendirme</label><input id="f-known" class="input" type="text" maxlength="2000" value="${esc(p.knownDiagnosis)}"></div>
       </div>
     </details>
     <div class="quick-actions">
@@ -549,7 +573,7 @@ function readPatientForm() {
     pregnancy: sex === 'female' ? (g('f-pregnancy') || 'bilinmiyor') : '',
     pregnancyWeek: '',
     vitals: { temp: g('v-temp'), sbp: g('v-sbp'), dbp: g('v-dbp'), hr: g('v-hr'), rr: g('v-rr'), spo2: g('v-spo2') },
-    complaints: g('f-complaints'), history: g('f-history'), knownDiagnosis: g('f-known'), labs: ''
+    complaints: g('f-complaints'), history: g('f-history'), knownDiagnosis: g('f-known'), labs: state.caseData?.patient?.labs || ''
   };
 }
 function refreshPregnancyFields() {
@@ -1030,6 +1054,58 @@ function renderFallbackNote(meta) {
   return `<div class="fallback-note">${icon('alert')}<div><b>Yerel güvenlik modu.</b> ${esc(reason)} <button type="button" data-action="open-settings">Ayarlar’dan AI sağlayıcısını yapılandırın</button>.</div></div>`;
 }
 
+function renderRatingCard(entry, entryIndex) {
+  const sources = Array.isArray(entry.sources) ? entry.sources : [];
+  if (!sources.length) return '';
+  const saved = entry.rating && Number.isFinite(Number(entry.rating.score)) ? entry.rating : null;
+  const score = saved ? Number(saved.score) : 0;
+  return `<section class="qcard rating-card" id="ratingCard-${entryIndex}">
+    <div class="qcard-title">${icon('star')} Kaynak uygunluğu</div>
+    <div class="rating-sub">Bu vakada kullandığım kaynaklar uzmanlığınıza ve bakım ortamına ne kadar uydu? <b>1–10</b> puanlayın; yüksek puanlı kaynak/dernekleri sonraki vakalarda öne alırım, düşük puanlıları geri plana alırım.</div>
+    <div class="rating-row" role="group" aria-label="Kaynak uygunluğu puanı 1-10">
+      ${Array.from({ length: 10 }, (_, i) => i + 1).map((n) => `<button type="button" class="rating-btn ${score === n ? 'active' : ''}" data-action="rate-sources" data-entry="${entryIndex}" data-score="${n}" aria-pressed="${score === n ? 'true' : 'false'}" title="${n}/10">${n}</button>`).join('')}
+    </div>
+    ${saved ? `<div class="rating-saved">${icon('check', 'icon-sm')}<span>Puanınız: <b>${score}/10</b>${saved.message ? ` — ${esc(saved.message)}` : ''}</span></div>` : ''}
+  </section>`;
+}
+
+async function submitRating(entryIndex, score) {
+  if (state.ratingBusy || !Number.isInteger(score) || score < 1 || score > 10) return;
+  const c = state.caseData;
+  const entry = c?.entries?.[entryIndex];
+  if (!entry) return;
+  state.ratingBusy = true;
+  const profile = entry.meta?.profile || {};
+  try {
+    const sources = (entry.sources || []).slice(0, 12).map((s) => ({ provider: s.provider || '', org: s.org || '', kind: s.kind || '' }));
+    const res = await api('/api/feedback', {
+      method: 'POST',
+      body: JSON.stringify({
+        entryId: entry.id,
+        score,
+        specialty: profile.specialty || '',
+        setting: profile.setting || '',
+        sources
+      })
+    });
+    entry.rating = {
+      score,
+      at: new Date().toISOString(),
+      message: 'Kaynak tercihleri öğrenildi; sonraki değerlendirmelerde dikkate alınacak.'
+    };
+    await saveCaseNow(c);
+    await refreshCases();
+    const y = window.scrollY;
+    renderContent();
+    requestAnimationFrame(() => window.scrollTo({ top: y, behavior: 'auto' }));
+    toast(`Kaynak puanı kaydedildi (${score}/10). Sonraki değerlendirmelerde tercihleriniz dikkate alınacak.`, 'ok', 3200);
+  } catch (err) {
+    toast(`Puan kaydedilemedi: ${err.message}`, 'err');
+  } finally {
+    state.ratingBusy = false;
+  }
+}
+
 function renderAssessment(entry, entryIndex = 0) {
   const a = entry.assessment || {};
   const meta = entry.meta || {};
@@ -1037,6 +1113,7 @@ function renderAssessment(entry, entryIndex = 0) {
     return `<div class="fallback-note">${icon('alert')}<div><b>Yapılandırılmış yanıt alınamadı.</b> ${esc(meta.fallbackReason || 'AI yanıtı JSON olarak ayrıştırılamadı; ham yanıt aşağıda.')}</div></div>
       <section class="qcard full"><div class="qcard-title">${icon('file')} Ham yanıt</div><div class="raw-response">${esc(a.raw_text || '')}</div></section>
       ${renderEntryImages(entry, entryIndex)}
+      ${renderRatingCard(entry, entryIndex)}
       ${disclaimerHtml(meta, a)}`;
   }
   return [
@@ -1048,6 +1125,7 @@ function renderAssessment(entry, entryIndex = 0) {
     renderEntryImages(entry, entryIndex),
     renderLabYorumlari(a),
     renderQuickGrid(a, entry),
+    renderRatingCard(entry, entryIndex),
     renderPrintRefs(entry.sources || []),
     `<div class="entry-footnote">${disclaimerHtml(meta, a)}</div>`
   ].join('');
@@ -1101,7 +1179,7 @@ function renderFollowupBar() {
   const imgCount = (state.pendingImages || []).length;
   return `<form id="followupForm" class="followup-form" novalidate>
     <div class="followup-bar">
-      <textarea id="followup-input" rows="1" placeholder="Tetkik sonucu / görüntüleme / yeni bilgi… (fotoğraf ekleyebilirsiniz, Ctrl+Enter)">${esc(state.followupDraft)}</textarea>
+      <textarea id="followup-input" rows="1" placeholder="Takip / yeni bilgi…" aria-label="Takip sonucu veya yeni bilgi">${esc(state.followupDraft)}</textarea>
       <button type="submit" class="btn btn-amber btn-sm">${icon('sparkles')} Güncelle</button>
     </div>
     <div class="attach-row">
@@ -1321,7 +1399,7 @@ function settingsModalHtml() {
           ${window.webkit?.messageHandlers?.klinikNative ? `<div class="modal-actions-bar"><button type="button" class="btn btn-ghost btn-sm" data-action="native-server">${icon('refresh')} Sunucu adresini değiştir (iOS)</button></div>` : ''}
           <div class="settings-section" style="margin-top:18px">
             <div class="settings-title">${icon('info')} Hızlı kullanım</div>
-            <div class="inline-note"><b>Kısayollar:</b> <kbd>Ctrl+Enter</kbd> değerlendir/güncelle · <kbd>Alt+N</kbd> yeni hasta · <kbd>Alt+H</kbd> ana sayfa · <kbd>Alt+K</kbd> vakalar · <kbd>Alt+T</kbd> tema · <kbd>Alt+S</kbd> ayarlar · <kbd>Esc</kbd> kapat.<br><b>Fotoğraf:</b> Takip kutusuna veya forma görsel yapıştırabilir (<kbd>Ctrl+V</kbd>) ya da sürükleyip bırakabilirsiniz (en fazla 4).</div>
+            <div class="inline-note"><b>Kısayollar:</b> <kbd>Ctrl+Enter</kbd> değerlendir/güncelle · <kbd>Alt+N</kbd> yeni hasta · <kbd>Alt+H</kbd> ana sayfa · <kbd>Alt+K</kbd> vakalar · <kbd>Alt+T</kbd> tema · <kbd>Alt+S</kbd> ayarlar · <kbd>Alt+V</kbd> sesli mod · <kbd>Esc</kbd> kapat.<br><b>Fotoğraf:</b> Takip kutusuna veya forma görsel yapıştırabilir (<kbd>Ctrl+V</kbd>) ya da sürükleyip bırakabilirsiniz (en fazla 4).</div>
             ${!isStandalone ? `<div class="inline-note" style="margin-top:6px"><b>Telefona ekle:</b> iPhone Safari → Paylaş → Ana Ekrana Ekle · Android Chrome → menü → Uygulamayı yükle.</div>` : ''}
           </div>
         </div>
@@ -1562,6 +1640,7 @@ function selectCase(c, push = false) {
 
 function goHome(push = true) {
   const wasHome = !state.caseData;
+  if (voice.enabled) stopVoiceMode({ silent: true });
   if (state.busy) {
     try { abortController?.abort(); } catch { /* yoksay */ }
     resetBusyState();
@@ -1626,6 +1705,7 @@ async function startNewCase() {
   await refreshCases();
   renderAll();
   window.scrollTo({ top: 0, behavior: 'auto' });
+  if (voice.enabled) resumeVoiceAfterBusy(450);
   if (window.innerWidth > 760) setTimeout(() => $('#f-complaints')?.focus(), 50);
 }
 
@@ -1636,6 +1716,7 @@ async function loadCase(id, push = false) {
     selectCase(c, push);
     renderAll();
     window.scrollTo({ top: 0, behavior: 'auto' });
+    if (voice.enabled) resumeVoiceAfterBusy(450);
   } catch (err) {
     toast(`Vaka açılamadı: ${err.message}`, 'err');
     await refreshCases();
@@ -1667,6 +1748,7 @@ async function useSample(sampleId) {
   updateProfileDOM();
   renderAll();
   window.scrollTo({ top: 0, behavior: 'auto' });
+  if (voice.enabled) resumeVoiceAfterBusy(450);
   toast('Örnek vaka yüklendi. “Değerlendir”e basın.', 'info', 3200);
 }
 
@@ -1774,6 +1856,7 @@ async function startAnalysis(mode) {
     state.followupDraft = text;
   }
 
+  if (voice.enabled) pauseVoiceForBusy();
   state.busy = true;
   state.error = null;
   state.liveEvidence = null;
@@ -1782,6 +1865,7 @@ async function startAnalysis(mode) {
   state.progress = { stage: 'plan', message: mode === 'followup' ? 'Yeni sonuçlar değerlendiriliyor…' : 'Anamnez değerlendiriliyor…', startedAt: Date.now() };
   abortController = new AbortController();
   renderContent();
+  renderVoiceUI();
   if (state.drawer === 'evidence') renderEvidenceDrawer();
   startElapsedTimer();
 
@@ -1846,6 +1930,7 @@ async function handleResult(data, mode, payload) {
   await saveCaseNow(c);
   await refreshCases();
   renderAll();
+  if (voice.enabled) resumeVoiceAfterBusy(750); else renderVoiceUI();
   if (meta.rawResponse) toast('Yanıt JSON olarak alınamadı; ham yanıt gösteriliyor.', 'err', 5000);
   else if (meta.fallback) toast('Yerel güvenlik modu ile değerlendirildi.', 'info', 4000);
   else if (assessment.acil_mudahale) toast('Değerlendirme hazır — acil müdahale uyarısı var.', 'ok', 3000);
@@ -1864,6 +1949,7 @@ function finishError(message) {
   state.lastFailedMode = mode || 'initial';
   if (mode === 'followup') state.followupDraft = pending || state.followupDraft;
   renderAll();
+  if (voice.enabled) resumeVoiceAfterBusy(900); else renderVoiceUI();
   toast(message, 'err', 5200);
 }
 
@@ -1879,6 +1965,7 @@ function cancelAnalysis() {
   state.lastFailedMode = mode || 'initial';
   if (mode === 'followup') state.followupDraft = pending || state.followupDraft;
   renderAll();
+  if (voice.enabled) stopVoiceMode({ silent: true });
   toast('Değerlendirme iptal edildi.', 'info');
 }
 
@@ -2078,6 +2165,344 @@ function printCase() {
   window.print();
 }
 
+// --- Eller serbest sesli yönetim (Web Speech API) -----------------
+
+function voiceSupported() {
+  return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+}
+function snapshotPatient(p = {}) {
+  const base = { ...emptyPatient(), ...(p || {}) };
+  base.vitals = { ...EMPTY_VITALS, ...((p && p.vitals) || {}) };
+  return JSON.parse(JSON.stringify(base));
+}
+function mergeVoiceText(base, add) {
+  const b = String(base || '').trim();
+  const a = String(add || '').trim();
+  if (!a) return b;
+  if (!b) return a;
+  if (b.toLocaleLowerCase('tr-TR').includes(a.toLocaleLowerCase('tr-TR'))) return b;
+  return `${b}. ${a}`;
+}
+function updateVoiceButtons() {
+  document.querySelectorAll('[data-action="voice-toggle"]').forEach((btn) => {
+    btn.classList.toggle('active', voice.enabled);
+    btn.setAttribute('aria-pressed', voice.enabled ? 'true' : 'false');
+    if (btn.classList.contains('voice-top-btn')) {
+      btn.title = voice.enabled ? 'Sesli mod açık — kapat' : 'Sesli modu başlat (eller serbest)';
+    }
+    const lbl = btn.querySelector('.voice-btn-label');
+    if (lbl) lbl.textContent = voice.enabled ? (voice.listening ? 'Dinleniyor…' : (state.busy ? 'İşleniyor…' : 'Sesli mod açık')) : 'Sesle doldur';
+  });
+}
+function renderVoiceUI() {
+  const el = document.getElementById('voicePanel');
+  updateVoiceButtons();
+  if (!el) return;
+  const open = voice.enabled || Boolean(voice.error);
+  document.body.classList.toggle('voice-open', open);
+  if (!open) {
+    el.innerHTML = '';
+    return;
+  }
+  if (!voice.enabled && voice.error) {
+    el.innerHTML = `<div class="voice-bar error"><span class="voice-orb">${icon('mic')}</span><div class="voice-main"><div class="voice-status">Sesli mod kullanılamıyor</div><div class="voice-text">${esc(voice.error)}</div></div><div class="voice-actions"><button type="button" class="btn btn-ghost btn-xs" data-action="voice-stop">Kapat</button></div></div>`;
+    return;
+  }
+  const prefix = voice.scope === 'followup' ? voice.baseFollowup : '';
+  const spoken = [prefix, voice.finalText].filter(Boolean).join(' ').trim();
+  const interim = voice.interimText || '';
+  const status = state.busy
+    ? (voice.scope === 'followup' ? 'Takip güncelleniyor…' : 'Değerlendiriliyor…')
+    : voice.listening ? 'Dinleniyor…' : voice.enabled ? 'Sesli mod açık' : 'Sesli mod';
+  const scopeLabel = voice.scope === 'followup' ? 'Takip' : 'Yeni hasta';
+  const actions = [];
+  if (voice.finalText && !state.busy) {
+    actions.push(`<button type="button" class="btn btn-primary btn-xs" data-action="voice-run">${icon('sparkles')} ${voice.scope === 'followup' ? 'Güncelle' : 'Değerlendir'}</button>`);
+  }
+  actions.push(`<button type="button" class="icon-btn sm" data-action="voice-stop" title="Sesli modu kapat" aria-label="Sesli modu kapat">${icon('x')}</button>`);
+  el.innerHTML = `<div class="voice-bar ${voice.listening ? 'listening' : ''} ${state.busy ? 'busy' : ''}">
+    <span class="voice-orb">${icon('mic')}</span>
+    <div class="voice-main">
+      <div class="voice-status"><span>${esc(status)}</span><span class="voice-live-label">${scopeLabel}</span>${voice.lastSummary && !state.busy ? `<span class="voice-filled">Dolduruldu: ${esc(voice.lastSummary)}</span>` : ''}</div>
+      <div class="voice-text">${spoken ? esc(spoken) : '<span class="voice-placeholder">Konuşmaya başlayın…</span>'}${interim ? ` <span class="voice-interim">${esc(interim)}</span>` : ''}</div>
+    </div>
+    <div class="voice-actions">
+      <label class="voice-auto-toggle" title="Konuşma bitince otomatik değerlendir/güncelle"><input type="checkbox" id="voiceAutoRun" ${voice.autoRun ? 'checked' : ''}> Oto</label>
+      ${actions.join('')}
+    </div>
+  </div>`;
+}
+function fillPatientFormDOM(p) {
+  const setVal = (id, v) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.value = v === null || v === undefined ? '' : String(v);
+  };
+  setVal('f-age', p.age);
+  setVal('f-sex', p.sex || '');
+  setVal('f-pregnancy', p.pregnancy || 'bilinmiyor');
+  refreshPregnancyFields();
+  const v = p.vitals || {};
+  setVal('v-temp', v.temp);
+  setVal('v-sbp', v.sbp);
+  setVal('v-dbp', v.dbp);
+  setVal('v-hr', v.hr);
+  setVal('v-rr', v.rr);
+  setVal('v-spo2', v.spo2);
+  setVal('f-complaints', p.complaints || '');
+  setVal('f-history', p.history || '');
+  setVal('f-known', p.knownDiagnosis || '');
+  const more = document.querySelector('.more-fields');
+  if (more && (p.history || p.knownDiagnosis)) more.open = true;
+}
+function applyVoiceTurnProgress() {
+  if (!state.caseData || !voice.finalText.trim()) return;
+  const baseP = voice.basePatient || snapshotPatient(state.caseData.patient);
+  const parsed = parseVoiceDictation(voice.finalText, { scope: voice.scope, sex: baseP.sex });
+  if (voice.scope === 'initial') {
+    const patch = parsed.patientPatch || {};
+    const next = {
+      ...baseP,
+      age: patch.age ?? baseP.age,
+      sex: patch.sex ?? baseP.sex,
+      pregnancy: patch.pregnancy ?? baseP.pregnancy,
+      vitals: { ...baseP.vitals, ...parsed.vitals },
+      complaints: [baseP.complaints, parsed.normalizedText].filter(Boolean).join(' ').trim(),
+      history: mergeVoiceText(baseP.history, patch.history),
+      knownDiagnosis: mergeVoiceText(baseP.knownDiagnosis, patch.knownDiagnosis),
+      labs: mergeVoiceText(baseP.labs, parsed.labsText)
+    };
+    if (next.sex !== 'female') next.pregnancy = '';
+    state.caseData.patient = next;
+    voice.lastSummary = parsed.summary || 'ses metni anamneze eklendi';
+    fillPatientFormDOM(next);
+    debouncedDraftSave();
+  } else {
+    const patch = parsed.patientPatch || {};
+    const prev = state.caseData.patient || emptyPatient();
+    state.caseData.patient = {
+      ...prev,
+      vitals: { ...(prev.vitals || {}), ...parsed.vitals },
+      history: mergeVoiceText(prev.history, patch.history),
+      knownDiagnosis: mergeVoiceText(prev.knownDiagnosis, patch.knownDiagnosis)
+    };
+    const combined = [voice.baseFollowup, parsed.normalizedText].filter(Boolean).join(' ').trim();
+    state.followupDraft = combined;
+    voice.lastSummary = parsed.summary || 'takip metni';
+    const ta = document.getElementById('followup-input');
+    if (ta) ta.value = combined;
+    const prevEl = document.getElementById('labPreview');
+    if (prevEl) prevEl.innerHTML = renderLabPreview(combined, state.caseData?.patient?.sex || '');
+  }
+  renderVoiceUI();
+}
+function speechErrorMessage(code) {
+  const map = {
+    'not-allowed': 'Mikrofon izni verilmedi. Tarayıcı/telefon ayarlarından mikrofon iznini açın.',
+    'service-not-allowed': 'Ses tanıma servisi bu cihazda kullanılamıyor.',
+    'audio-capture': 'Mikrofon bulunamadı veya başka uygulama tarafından kullanılıyor.',
+    'network': 'Ses tanıma için internet bağlantısı gerekiyor.',
+    'language-not-supported': 'Türkçe ses tanıma bu cihazda desteklenmiyor.',
+    'no-speech': 'Ses algılanamadı.'
+  };
+  return map[code] || `Ses tanıma hatası (${code || 'bilinmiyor'}).`;
+}
+function detachVoiceRecognizer() {
+  const rec = voice.recognition;
+  voice.recognition = null;
+  voice.listening = false;
+  if (rec) {
+    rec.onstart = null;
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+    try { rec.abort(); } catch { /* yoksay */ }
+  }
+  updateVoiceButtons();
+}
+function clearVoiceTimers() {
+  clearTimeout(voice.silenceTimer);
+  clearTimeout(voice.restartTimer);
+  voice.silenceTimer = null;
+  voice.restartTimer = null;
+}
+function pauseVoiceForBusy() {
+  clearVoiceTimers();
+  detachVoiceRecognizer();
+  renderVoiceUI();
+}
+function resumeVoiceAfterBusy(delay = 650) {
+  if (!voice.enabled) { renderVoiceUI(); return; }
+  clearTimeout(voice.restartTimer);
+  voice.restartTimer = setTimeout(() => {
+    if (voice.enabled && !state.busy) startVoiceTurn();
+  }, delay);
+  updateVoiceButtons();
+  renderVoiceUI();
+}
+function stopVoiceMode({ silent = false, keepError = false } = {}) {
+  clearVoiceTimers();
+  detachVoiceRecognizer();
+  voice.enabled = false;
+  voice.listening = false;
+  voice.finalText = '';
+  voice.interimText = '';
+  voice.lastSummary = '';
+  if (!keepError) voice.error = '';
+  renderVoiceUI();
+  if (!silent) toast('Sesli mod kapatıldı.', 'info', 1800);
+}
+function ensureVoiceRecognizer() {
+  if (!voice.enabled || state.busy) return;
+  if (!voiceSupported()) {
+    voice.enabled = false;
+    voice.error = 'Bu tarayıcı/cihaz ses tanımayı desteklemiyor. iPhone’da Safari’yi güncelleyin veya klavyenizin mikrofon tuşunu kullanın.';
+    renderVoiceUI();
+    return;
+  }
+  if (voice.recognition) return;
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let rec;
+  try {
+    rec = new SR();
+  } catch {
+    voice.enabled = false;
+    voice.error = 'Ses tanıma başlatılamadı.';
+    renderVoiceUI();
+    return;
+  }
+  rec.lang = 'tr-TR';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.maxAlternatives = 1;
+  voice.recognition = rec;
+  rec.onstart = () => {
+    if (voice.recognition !== rec) return;
+    voice.listening = true;
+    voice.error = '';
+    updateVoiceButtons();
+    renderVoiceUI();
+  };
+  rec.onresult = (e) => {
+    if (voice.recognition !== rec || !voice.enabled) return;
+    let gotFinal = false;
+    let interim = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const txt = String(e.results[i]?.[0]?.transcript || '').trim();
+      if (!txt) continue;
+      if (e.results[i].isFinal) {
+        voice.finalText = (voice.finalText + ' ' + txt).trim();
+        gotFinal = true;
+      } else {
+        interim = (interim + ' ' + txt).trim();
+      }
+    }
+    voice.interimText = interim;
+    if (gotFinal) {
+      applyVoiceTurnProgress();
+      scheduleVoiceAutoRun();
+    } else {
+      renderVoiceUI();
+    }
+  };
+  rec.onerror = (e) => {
+    if (voice.recognition !== rec) return;
+    const code = String(e?.error || '');
+    if (code === 'aborted' || code === 'no-speech') return;
+    const fatal = ['not-allowed', 'service-not-allowed', 'audio-capture', 'network', 'language-not-supported'].includes(code);
+    voice.error = speechErrorMessage(code);
+    if (fatal) {
+      clearVoiceTimers();
+      voice.recognition = null;
+      voice.listening = false;
+      voice.enabled = false;
+      updateVoiceButtons();
+      renderVoiceUI();
+      toast(voice.error, 'err', 5200);
+    }
+  };
+  rec.onend = () => {
+    if (voice.recognition !== rec) return;
+    voice.listening = false;
+    voice.recognition = null;
+    updateVoiceButtons();
+    renderVoiceUI();
+    if (voice.enabled && !state.busy) {
+      clearTimeout(voice.restartTimer);
+      voice.restartTimer = setTimeout(() => {
+        if (voice.enabled && !state.busy) ensureVoiceRecognizer();
+      }, 300);
+    }
+  };
+  try {
+    rec.start();
+  } catch {
+    voice.recognition = null;
+    clearTimeout(voice.restartTimer);
+    voice.restartTimer = setTimeout(() => { if (voice.enabled && !state.busy) ensureVoiceRecognizer(); }, 500);
+  }
+}
+function startVoiceTurn() {
+  if (!voice.enabled || state.busy) return;
+  if (!state.caseData) return;
+  clearVoiceTimers();
+  detachVoiceRecognizer();
+  voice.scope = (state.caseData.entries || []).length ? 'followup' : 'initial';
+  voice.finalText = '';
+  voice.interimText = '';
+  voice.error = '';
+  voice.lastSummary = '';
+  voice.basePatient = snapshotPatient(state.caseData.patient);
+  voice.baseFollowup = voice.scope === 'followup' ? String(document.getElementById('followup-input')?.value || state.followupDraft || '').trim() : '';
+  ensureVoiceRecognizer();
+  renderVoiceUI();
+}
+async function startVoiceMode() {
+  if (state.auth?.authRequired && !state.auth.user) return;
+  if (state.busy) { toast('Değerlendirme sürüyor; bitmesini bekleyin.', 'info'); return; }
+  if (!voiceSupported()) {
+    voice.error = 'Bu tarayıcı/cihaz ses tanımayı desteklemiyor. iPhone’da Safari’yi güncelleyin veya klavyenizin mikrofon tuşunu kullanın.';
+    voice.enabled = false;
+    renderVoiceUI();
+    return;
+  }
+  if (!state.caseData) {
+    await startNewCase();
+    if (!state.caseData) return;
+  }
+  voice.enabled = true;
+  voice.error = '';
+  startVoiceTurn();
+  toast('Sesli mod açıldı. Konuşmaya başlayın; bilgiler ilgili alanlara yazılır.', 'ok', 2800);
+}
+async function toggleVoiceMode() {
+  if (voice.enabled) stopVoiceMode();
+  else await startVoiceMode();
+}
+function scheduleVoiceAutoRun() {
+  clearTimeout(voice.silenceTimer);
+  voice.silenceTimer = null;
+  if (!voice.autoRun) return;
+  voice.silenceTimer = setTimeout(() => {
+    if (!voice.enabled || state.busy) return;
+    if (!voice.finalText.trim()) return;
+    runVoiceTurn();
+  }, 2300);
+}
+function runVoiceTurn() {
+  if (state.busy || !voice.enabled) return;
+  if (!state.caseData) return;
+  clearVoiceTimers();
+  if (!voice.finalText.trim()) { toast('Henüz ses algılanmadı.', 'info'); return; }
+  applyVoiceTurnProgress();
+  const scope = voice.scope;
+  detachVoiceRecognizer();
+  renderVoiceUI();
+  if (scope === 'followup') startAnalysis('followup');
+  else startAnalysis('initial');
+  renderVoiceUI();
+}
+
 // --- Olay işleyicileri ------------------------------------
 
 function openDrawer(name) {
@@ -2123,6 +2548,10 @@ async function handleActionClick(e) {
       else renderTopbar();
       break;
     case 'close-modal': closeModal(); break;
+    case 'voice-toggle': await toggleVoiceMode(); break;
+    case 'voice-stop': stopVoiceMode(); break;
+    case 'voice-run': runVoiceTurn(); break;
+    case 'rate-sources': await submitRating(Number(el.dataset.entry), Number(el.dataset.score)); break;
     case 'remove-image': {
       const scope = el.dataset.scope === 'initial' ? 'initial' : 'followup';
       const key = scope === 'initial' ? 'initialImages' : 'pendingImages';
@@ -2193,6 +2622,11 @@ function handleChange(e) {
     fillProviderFields(t.value);
   } else if (id === 'followupPhotoInput' || id === 'initialPhotoInput') {
     handleImageSelect(t, id === 'initialPhotoInput' ? 'initial' : 'followup').catch((err) => toast(err.message || 'Fotoğraf eklenemedi.', 'err'));
+  } else if (id === 'voiceAutoRun') {
+    voice.autoRun = Boolean(t.checked);
+    try { localStorage.setItem(LS_VOICE_AUTO, voice.autoRun ? '1' : '0'); } catch { /* yoksay */ }
+    clearTimeout(voice.silenceTimer);
+    if (voice.autoRun && voice.enabled && voice.finalText.trim()) scheduleVoiceAutoRun();
   }
 }
 
@@ -2239,6 +2673,7 @@ function handleKeydown(e) {
     if (e.code === 'KeyS') { e.preventDefault(); if (!state.busy) { closeModal(); openSettings(); } return; }
     if (e.code === 'KeyT') { e.preventDefault(); document.querySelector('.topbar [data-action="toggle-theme"]')?.click(); return; }
     if (e.code === 'KeyH') { e.preventDefault(); goHome(true); return; }
+    if (e.code === 'KeyV') { e.preventDefault(); toggleVoiceMode(); return; }
   }
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     const t = e.target;
@@ -2343,6 +2778,7 @@ async function submitAuth(e) {
 }
 
 async function logout() {
+  if (voice.enabled) stopVoiceMode({ silent: true });
   if (state.busy && abortController) { try { abortController.abort(); } catch { /* yoksay */ } }
   resetBusyState();
   try { await api('/api/auth/logout', { method: 'POST', body: JSON.stringify({}) }); } catch { /* oturum zaten kapanmış olabilir */ }
@@ -2401,6 +2837,7 @@ async function submitDeleteAccount(e) {
 
 function renderAll() {
   if (state.auth?.authRequired && !state.auth.user) {
+    if (voice.enabled) stopVoiceMode({ silent: true });
     renderAuthScreen();
     return;
   }
@@ -2410,6 +2847,7 @@ function renderAll() {
   renderEvidenceDrawer();
   applyDrawerState();
   renderModal();
+  renderVoiceUI();
 }
 
 function registerServiceWorker() {

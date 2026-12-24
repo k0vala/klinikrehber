@@ -2,6 +2,7 @@
 // Kaynaklar: PubMed, Europe PMC, WHO IRIS, NICE, CDC + klinisyenin eklediği lisanslı kaynaklar.
 
 import { cached } from './cache.mjs';
+import { feedbackStatsFor, feedbackBonusForSource } from './feedback.mjs';
 import {
   searchPubMed,
   searchEuropePmc,
@@ -254,7 +255,7 @@ function shouldDropForQuality(src, currentYear) {
   return false;
 }
 
-function scoreSource(src, queryTerms, profile, currentYear, patientAge = null) {
+function scoreSource(src, queryTerms, profile, currentYear, patientAge = null, fbStats = null) {
   // Yaş grubuna uymayan ve klinik kılavuz olmayan eğitim/idari içerikleri ele
   if (/curriculum|competency|training program|nursing|nurse-led|medical education|simulation-based/i.test(src.title || '')) return null;
   if (patientAge !== null && patientAge !== undefined) {
@@ -349,6 +350,9 @@ function scoreSource(src, queryTerms, profile, currentYear, patientAge = null) {
 
   // Kanıt düzeyi ağırlığı: kılavuzlar her zaman en üstte kalabilsin
   if (src.kind === 'guideline' && src.citationCount !== null && src.citationCount >= 100) score += 4;
+
+  // Kullanıcının 1–10 kaynak puanlarından öğrenilen tercih (yüksek puan öne alır, düşük puan geri iter)
+  if (fbStats) score += feedbackBonusForSource(src, fbStats);
 
   return { score, bestRel };
 }
@@ -464,7 +468,8 @@ export async function runLiteratureSearch({
   profile = {},
   uptodateTerms = [],
   customSources = [],
-  patientAge = null
+  patientAge = null,
+  feedback = null
 } = {}) {
   const clean = cleanQueries(queries);
   const custom = normalizeCustomSources(customSources);
@@ -476,18 +481,19 @@ export async function runLiteratureSearch({
   const socKey = [...(profile.societies || [])].sort();
   const ageGroup = patientAge === null || patientAge === undefined ? 'unknown' : Number(patientAge) < 18 ? 'child' : 'adult';
   const cacheKey = stableKey({
-    v: 5,
+    v: 6,
     queries: clean,
     years,
     maxSources,
     specialty: profile.specialty || '',
     societies: socKey,
-    ageGroup
+    ageGroup,
+    feedbackRev: feedback?.updatedAt || ''
   });
   const started = Date.now();
   let base;
   try {
-    base = await cached(cacheKey, CACHE_TTL_MS, () => retrieveAndRank({ clean, years, maxSources, profile, patientAge }));
+    base = await cached(cacheKey, CACHE_TTL_MS, () => retrieveAndRank({ clean, years, maxSources, profile, patientAge, feedback }));
   } catch (err) {
     base = { sources: [], queriesUsed: clean, providers: {}, errors: [`Literatür taraması başarısız: ${err.message}`], tookMs: Date.now() - started };
   }
@@ -509,8 +515,9 @@ export async function runLiteratureSearch({
   };
 }
 
-async function retrieveAndRank({ clean, years, maxSources, profile, patientAge = null }) {
+async function retrieveAndRank({ clean, years, maxSources, profile, patientAge = null, feedback = null }) {
   const currentYear = new Date().getFullYear();
+  const fbStats = feedback ? feedbackStatsFor(feedback, profile) : null;
   const queries = clean.slice(0, 3);
   const officialQueries = clean.slice(0, 2);
   const errors = [];
@@ -586,7 +593,7 @@ async function retrieveAndRank({ clean, years, maxSources, profile, patientAge =
   // Sorgu bazlı kavram terimleri
   const scored = [];
   for (const s of sources) {
-    const res = scoreSource(s, queryTerms, profile, currentYear, patientAge);
+    const res = scoreSource(s, queryTerms, profile, currentYear, patientAge, fbStats);
     if (!res) continue;
     s._score = res.score;
     s._relevance = Number(res.bestRel.toFixed(2));

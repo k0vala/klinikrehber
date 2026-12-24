@@ -27,7 +27,7 @@ node server.mjs               # tarayıcıyı açar (yerel mod)
 node server.mjs --no-open     # tarayıcıyı açmaz
 set PORT=5000 && node server.mjs
 Baslat-HerkeseAcik.bat        # Windows: çok kullanıcılı mod (yerel ağ testi)
-node --test test/             # 47 otomatik test
+node --test test/             # 54 otomatik test
 ```
 
 Veri klasörü: `KLINIK_DATA_DIR` ortam değişkeniyle değiştirilebilir (varsayılan `./data`). Herkese açık modda her kullanıcının vakaları `data/auth/users/<id>/cases/` altında ayrı tutulur; API anahtarları kullanıcı klasöründe AES-256-GCM ile şifrelenir.
@@ -50,7 +50,9 @@ Sonuç ekranının üstündeki tek satırlık **“Tetkik sonucu / görüntülem
 - **Vakalar** butonu: sol çekmecede yalnızca size ait kayıtlı vakalar; arama kutusuyla başlık/hasta adı/yaş/şikayete göre süzün, tıklayınca açılır, çöp kutusuyla silinir. Her değerlendirme otomatik kaydedilir. Herkese açık modda her hesabın vakaları ayrı klasördedir; kimse başkasının vakasını göremez.
 - **Hesap (herkese açık mod):** E-posta + şifre ile kayıt/giriş; **Ayarlar → Hesabımı sil** şifre doğrulamasıyla tüm vakaları, ayarları ve anahtarları kalıcı siler. Kayıtlar davet koduna kapatılabilir.
 - **Gizli erişim linki:** `KLINIK_LINK_TOKEN` doluysa uygulamaya yalnızca `https://<alan>/g/<token>` linkiyle girilir; linki olmayanlar ve arama motorları 404 görür (`X-Robots-Tag: noindex`, `robots.txt` kapalı). iOS uygulamasında sunucu adresi olarak bu tam link girilir. Ayrıntı: [`DEPLOY.md`](DEPLOY.md) ve [`EASYPANEL.md`](EASYPANEL.md).
-- **Hızlı kullanım:** `Ctrl+Enter` değerlendir/güncelle · `Alt+N` yeni hasta · `Alt+H` ana sayfa · `Alt+K` vakalar · `Alt+T` tema · `Alt+S` ayarlar · `Esc` kapat. Sol üstteki **KlinikRehber logosu**, sonuç araç çubuğundaki **Ana sayfa** düğmesi ve tarayıcı/telefon geri tuşu ana sayfa ile vakalar arasında gezinmeyi sağlar. Takip kutusuna veya forma **görsel yapıştırma (Ctrl+V)** ya da **sürükle-bırak** desteklenir.
+- **Sesli yönetim (eller serbest):** Üst çubuktaki mikrofon düğmesi veya `Alt+V` ile sesli mod açılır. Tek dokunuşla sürekli dinler; konuşulan yaş, cinsiyet, gebelik, ateş, tansiyon, nabız, solunum, SpO2, anamnez, öykü, bilinen tanı ve lab değerleri ilgili alanlara otomatik yazılır. Konuşma bitince ~2,3 sn sessizlikte otomatik değerlendirir; sonuç ekranında sesli mod açık kalırsa yeni söylenenler takip turu olarak eklenip otomatik güncellenir. “Oto” kutusu kapatılarak yalnızca doldurma modu seçilebilir.
+- **Kaynak uygunluk puanı (1–10):** Her sonuç kartının sonunda kaynakların uzmanlık/ortama uygunluğunu 1–10 puanlayabilirsiniz. Yüksek puan alan sağlayıcı/kurum/dernek ve kaynak türleri sonraki literatür sıralamasında öne alınır, düşük puanlılar geri plana düşer; tercih özeti AI sentezine de iletilir. Yalnızca puan + kaynak üst verisi (hasta metni değil) `feedback.json` dosyasında saklanır.
+- **Hızlı kullanım:** `Ctrl+Enter` değerlendir/güncelle · `Alt+N` yeni hasta · `Alt+H` ana sayfa · `Alt+K` vakalar · `Alt+T` tema · `Alt+S` ayarlar · `Alt+V` sesli mod · `Esc` kapat. Sol üstteki **KlinikRehber logosu**, sonuç araç çubuğundaki **Ana sayfa** düğmesi ve tarayıcı/telefon geri tuşu ana sayfa ile vakalar arasında gezinmeyi sağlar. Takip kutusuna veya forma **görsel yapıştırma (Ctrl+V)** ya da **sürükle-bırak** desteklenir.
 - **Fotoğraf:** Yeni hasta formunda veya takip kutusunda **“Fotoğraf ekle”**; en fazla 4 görsel, 1800 px’e küçültülür ve JPEG’e çevrilir (konum/EXIF silinir). Fotoğraflar değerlendirme kaydıyla saklanır, büyütmek için küçük resme tıklanır. Görüntü desteklemeyen modelde değerlendirme yazılı bilgiyle devam eder ve bunu belirtir.
 - **Tekrar dene:** Değerlendirme hata verir veya iptal edilirse hata şeridinde “Tekrar dene” düğmesi çıkar; aynı girişi (fotoğraflar dahil) yeniden gönderir.
 - **Ayarlar**: sağlayıcı/model, API anahtarı, rol notu, literatür kaynak/yıl sayısı, NCBI anahtarı.
@@ -168,19 +170,20 @@ KlinikRehber/
 │  ├─ local-engine.mjs        # kural tabanlı acil uyarılar, tetkik panelleri, TR→EN terimler
 │  ├─ fallback.mjs            # AI yokken/hata verince sade yerel değerlendirme + güvenlik birleştirme
 │  ├─ scores.mjs              # Yerel doğrulanmış skorlar (CURB-65, qSOFA, şok indeksi) + amaç + AI birleştirme
+│  ├─ feedback.mjs            # 1–10 kaynak puanı, uzmanlık bağlamına göre öğrenilen kaynak tercihleri
 │  ├─ sources.mjs             # PubMed, Europe PMC, WHO IRIS, NICE, CDC, FDA/openFDA, NHS UK
 │  ├─ literature.mjs          # sorgu, birleştirme, atıf/güncellik/uygunluk sıralaması, ~6 sn sınırı
 │  └─ cache.mjs / store.mjs   # 6 saatlik önbellek; kullanıcıya özel vaka CRUD
-├─ shared/specialties.mjs, shared/labs.mjs  # nitel lab ifadeleri (artmış/azalmış/yükselmiş…)
+├─ shared/specialties.mjs, shared/labs.mjs, shared/voice.mjs  # nitel lab ifadeleri; Türkçe sesli dikte ayrıştırma
 ├─ public/                    # index.html, styles.css, app.js, manifest, sw.js, legal.html, icons/, js/
 ├─ ios/                       # Xcode projesi (SwiftUI + WKWebView), build-ipa.sh, README
 ├─ Dockerfile / docker-compose.yml / render.yaml / .env.example / DEPLOY.md / EASYPANEL.md / Baslat-HerkeseAcik.bat / Baslat-LAN.bat
-├─ test/                      # 47 test + mock LLM
+├─ test/                      # 54 test + mock LLM
 ├─ data/                      # çalışma zamanı verileri (git dışı)
 └─ Baslat.bat / package.json / README.md
 ```
 
-**API uç noktaları:** `GET /api/health|meta`, `GET/POST /api/auth/me|register|login|logout`, `DELETE /api/account`, `GET/PUT /api/config`, `POST /api/test`, `POST /api/analyze` (SSE: `status`, `plan`, `sources`, `result`, `done/error`), `GET/PUT/DELETE /api/cases[/:id]`.
+**API uç noktaları:** `GET /api/health|meta`, `GET/POST /api/auth/me|register|login|logout`, `DELETE /api/account`, `GET/PUT /api/config`, `POST /api/test`, `POST /api/analyze` (SSE: `status`, `plan`, `sources`, `result`, `done/error`), `POST /api/feedback`, `GET/PUT/DELETE /api/cases[/:id]`.
 
 ---
 
@@ -197,6 +200,8 @@ node --test test/
 - `images.test.mjs`: fotoğraf doğrulama (JPEG/PNG/WebP, boyut, en fazla 4), yalnızca fotoğrafla takip isteği, geçersiz fotoğrafın reddi.
 - `auth.test.mjs`: herkese açık modda kayıt/giriş/çıkış, kullanıcı başına vaka izolasyonu, ayar ve API anahtarının şifreli saklanması, SSRF/taban URL engeli, yabancı Origin reddi, hesap silme.
 - `gate.test.mjs`: gizli erişim linki — token’sız her istek 404, yanlış token 404, doğru `/g/<token>` çerez verip yönlendiriyor, çerezle uygulama/API açılıyor, `X-Robots-Tag` ve `robots.txt` kapalı.
+- `voice.test.mjs`: Türkçe sayı sözcüklerinin normalize edilmesi (kırk beş → 45, yüz yirmi seksen → 120 80, otuz sekiz buçuk → 38.5) ve sesli dikteden yaş/cinsiyet/gebelik/vital/öykü/lab alanlarının çıkarılması.
+- `feedback.test.mjs`: 1–10 kaynak puanının kaydedilmesi, aynı vakanın yeniden puanlanması, yüksek/düşük puanın kaynak bonusuna dönüşmesi, uzmanlık bağlamına göre ayrışma, hasta metninin saklanmaması.
 - `sources.test.mjs`: NHS UK arama sonuçlarının resmi sayfaya çözümlenmesi; FDA/openFDA etiketlerinden endikasyon, doz, kontrendikasyon ve bağlantı çıkarımı.
 - `pipeline.test.mjs`: sahte (mock) LLM ile ilk değerlendirme, takip turu, yeni alanlar, AI yokken yerel mod, hatalı istek doğrulaması.
 
@@ -222,4 +227,6 @@ Gerçek DeepSeek High testi: OpenCode oturumu açıkken `node server.mjs` → Ay
 - Skor puanı doğrulaması: CURB-65, qSOFA ve şok indeksi sunucuda deterministik olarak ayrıca hesaplanır; AI farklı puan verirse yerel puan kullanılır ve “Yerel doğrulandı” rozeti gösterilir. Boş bırakılan kriterler normal kabul edilir; puan uydurulmaz.
 - NICE/CDC/WHO sonuçları başlık/özet düzeyindedir; UpToDate ve telifli kitaplar otomatik taranmaz.
 - AI sağlayıcısına bağlı olarak yanıt süresi değişir; çok yoğun anlarda literatür taraması ~6 sn sınırında bazı kaynakları atlayabilir. Fotoğrafların okunması seçili modelin görüntü desteğine bağlıdır; desteklenmiyorsa değerlendirme yazılı bilgiyle sürer. Vaka kayıtları ve fotoğraflar için disk alanı yeterli olmalıdır (fotoğraf başına ~1–2 MB, en fazla 4).
+- **Sesli mod sınırı:** Web Speech API kullanılır (Chrome/Edge/Android ve güncel Safari’de desteklenir; bazı tarayıcı/cihazlarda mikrofon izni veya internet gerekir). Tarayıcı yalnızca metin döndürdüğü için **konuşmacı kimliğini biyometrik olarak doğrulayamaz**; ortam sesleri karışabilir. Canlı metin ve “Durdur” düğmesiyle kontrol edin; gürültülü ortamda yakın mikrofon/kulaklık önerilir. “Sadece benim sesim” özelliği için iOS native sürümde cihaz üstü ses profili/konuşmacı ayrıştırma gerekir.
+- **Kaynak puanı:** 1–10 puanlar `feedback.json` içinde yalnızca puan + uzmanlık/ortam + kaynak üst verisi olarak saklanır; hasta metni kaydedilmez. Puanlar sıralamayı ve AI tercih özetini etkiler; tıbbi kılavuz hiyerarşisini tamamen geçersiz kılmaz.
 - Yerel güvenlik modu reçete, skor veya kesin ön tanı üretmez; bunlar için AI sağlayıcısı gerekir.

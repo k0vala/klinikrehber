@@ -1,7 +1,7 @@
 // KlinikRehber — PWA çevrimdışı kabuk önbelleği.
 // API yanıtları ve hasta verileri asla önbelleğe alınmaz; yalnızca statik uygulama kabuğu saklanır.
 
-const CACHE = 'klinikrehber-shell-v3';
+const CACHE = 'klinikrehber-shell-v4';
 const PRECACHE = [
   '/',
   '/index.html',
@@ -9,6 +9,7 @@ const PRECACHE = [
   '/app.js',
   '/shared/specialties.mjs',
   '/shared/labs.mjs',
+  '/shared/voice.mjs',
   '/js/icons.js',
   '/js/markdown.js',
   '/js/samples.js',

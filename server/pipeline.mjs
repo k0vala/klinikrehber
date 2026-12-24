@@ -11,6 +11,7 @@ import { interpretLabs } from '../shared/labs.mjs';
 import { allLabsText, detectAllFlags, fallbackQueries, quickTitle } from './local-engine.mjs';
 import { calculateLocalScores, mergeLocalScores } from './scores.mjs';
 import { sanitizeImages, imagePartsForPrompt } from './images.mjs';
+import { summarizeFeedback } from './feedback.mjs';
 import { buildFallbackPlanner, buildFallbackAssessment, applyLocalSafety } from './fallback.mjs';
 
 export class UserError extends Error {}
@@ -98,7 +99,7 @@ async function runPlanner({ cfg, patient, profile, previousFollowups, followupTe
   return plan;
 }
 
-async function runSynthesis({ cfg, patient, profile, isFollowUp, previousFollowups, followupText, previousAssessment, labs, localScores = [], sources, searchQueries, images = [] }) {
+async function runSynthesis({ cfg, patient, profile, isFollowUp, previousFollowups, followupText, previousAssessment, labs, localScores = [], sources, searchQueries, images = [], feedbackSummary = '' }) {
   const today = todayTr();
   const system = buildSynthesisSystem({ profile, today });
   const user = buildSynthesisUser({
@@ -112,7 +113,8 @@ async function runSynthesis({ cfg, patient, profile, isFollowUp, previousFollowu
     localScores,
     sources,
     searchQueries,
-    images
+    images,
+    feedbackSummary
   });
   const promptImages = imagePartsForPrompt(images);
   let messages = [{ role: 'user', content: user, ...(promptImages.length ? { images: promptImages } : {}) }];
@@ -150,7 +152,7 @@ async function runSynthesis({ cfg, patient, profile, isFollowUp, previousFollowu
   }
 }
 
-export async function runAnalysis({ body, emit, cfg: providedCfg = null }) {
+export async function runAnalysis({ body, emit, cfg: providedCfg = null, feedback = null }) {
   const req = sanitizeRequest(body);
   const cfg = providedCfg || loadConfig();
   const profileInfo = describeProfile(req.profile);
@@ -212,7 +214,8 @@ export async function runAnalysis({ body, emit, cfg: providedCfg = null }) {
       profile: profileInfo,
       uptodateTerms: plan.uptodate_terms || [],
       customSources: req.customSources,
-      patientAge: patient.age !== '' && patient.age !== undefined ? Number(patient.age) : null
+      patientAge: patient.age !== '' && patient.age !== undefined ? Number(patient.age) : null,
+      feedback
     });
   } catch (err) {
     localErrors.push(`Literatür: ${err?.message || err}`);
@@ -253,7 +256,8 @@ export async function runAnalysis({ body, emit, cfg: providedCfg = null }) {
         localScores,
         sources,
         searchQueries: lit.queriesUsed || queries,
-        images: req.images
+        images: req.images,
+        feedbackSummary: summarizeFeedback(feedback, profileInfo)
       });
       usedModel = synth.model || modelName;
       if (synth.parsed) {
@@ -340,6 +344,7 @@ export async function runAnalysis({ body, emit, cfg: providedCfg = null }) {
       },
       localFlagsAdded: localAdded,
       imageCount: req.images.length,
+      feedbackApplied: Boolean(summarizeFeedback(feedback, profileInfo)),
       createdAt: new Date().toISOString(),
       durationMs: Date.now() - startedAt
     }

@@ -145,7 +145,8 @@ export function buildSynthesisUser({
   localScores = [],
   sources = [],
   searchQueries = [],
-  images = []
+  images = [],
+  feedbackSummary = ''
 }) {
   const p = describeProfile(profile);
   const lines = [`HEKİM: ${p.label}${p.roleNote ? ` — ${p.roleNote}` : ''}`, '', 'HASTA:', formatPatient(patient)];
@@ -190,6 +191,7 @@ export function buildSynthesisUser({
   }
   lines.push('', 'BU TURDAKİ KAYNAKLAR (yalnızca bu numaraları [n] kullan):', formatSources(sources));
   if (searchQueries?.length) lines.push('', `Arama sorguları: ${searchQueries.join(' ; ')}`);
+  if (feedbackSummary) lines.push('', feedbackSummary);
   lines.push('');
   if (isFollowUp) {
     lines.push(`GÖREV - TAKİP: Yeni gelen sonuçları önceki değerlendirmeyle karşılaştır. Sadece değişenleri yaz: anormal/kritik labları yorumla (lab_yorumlari), skoru güncelle, yatış/taburcu kararını (disposition), şimdi/hazırda/sonra aksiyonlarını, konsültasyonları, tedaviyi ve koşullu ileri tedavi/takip seçeneklerini (ileri_tedavi_takip) net güncelle. Ön tanıları olasılık sırasına göre güncelle; alternatif_senaryoları yeni bilgiye göre gerekiyorsa yenile. Uzun tekrar yapma; hekim ${p.label} bakış açısıyla kısa ve pratik ol. Toplam ~150-350 kelime. Yalnızca geçerli JSON döndür.`);

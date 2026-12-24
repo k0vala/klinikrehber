@@ -117,6 +117,14 @@ test('herkese açık mod: kayıt, oturum, kullanıcı izolasyonu, ayar/anahtar g
     // Yabancı Origin ile değiştirme isteği reddedilir
     assert.equal((await call('/api/config', { method: 'PUT', cookie: cookieA, origin: 'https://evil.example', body: { model: 'x' } })).status, 403);
 
+    // Kaynak uygunluk puanı (1–10) kaydedilir ve kullanıcıya özel özet döner
+    const fbOk = await call('/api/feedback', { method: 'POST', cookie: cookieA, body: { entryId: 'entry_test_001', score: 10, specialty: 'acil', setting: 'acil_servis', sources: [{ provider: 'nice', org: 'NICE', kind: 'guideline' }] } });
+    assert.equal(fbOk.status, 200, JSON.stringify(fbOk.data));
+    assert.equal(fbOk.data.ok, true);
+    assert.match(fbOk.data.summary || '', /NICE/);
+    assert.equal((await call('/api/feedback', { method: 'POST', cookie: cookieA, body: { entryId: 'entry_test_001', score: 11, sources: [] } })).status, 400);
+    assert.equal((await call('/api/feedback', { method: 'POST', body: { entryId: 'entry_test_001', score: 8, sources: [] } })).status, 401);
+
     // Vaka kaydı ve kullanıcı izolasyonu
     const caseId = 'case_aaaaaaaaaaaa';
     const savedCase = await call(`/api/cases/${caseId}`, { method: 'PUT', cookie: cookieA, body: { id: caseId, title: 'A hastası', patient: { age: '70', complaints: 'öksürük' }, entries: [] } });

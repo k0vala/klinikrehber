@@ -34,8 +34,10 @@ import {
   deleteUserAccount,
   getAuthPolicy,
   userCasesDir,
+  userDirFor,
   parseCookieHeader
 } from './server/auth.mjs';
+import { readFeedback, recordFeedback, summarizeFeedback } from './server/feedback.mjs';
 import {
   loadConfigForUser,
   updateConfigForUser,
@@ -43,7 +45,7 @@ import {
   isAllowedPublicProvider
 } from './server/user-config.mjs';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 const PUBLIC_MODE = ['1', 'true', 'yes'].includes(String(process.env.KLINIK_PUBLIC || '').toLowerCase());
 const LINK_TOKEN = String(process.env.KLINIK_LINK_TOKEN || '').trim();
 const GATE_COOKIE = 'kr_gate';
@@ -263,7 +265,7 @@ async function serveStatic(req, res, pathname) {
 
 // --- Değerlendirme (SSE) ---------------------------------
 
-function handleAnalyze(req, res, { cfg }) {
+function handleAnalyze(req, res, { cfg, feedback = null }) {
   let closed = false;
   let heartbeat = null;
   const send = (event, data) => {
@@ -288,7 +290,7 @@ function handleAnalyze(req, res, { cfg }) {
   readJson(req, MAX_BODY_ANALYZE)
     .then(async (body) => {
       try {
-        await runAnalysis({ body, emit: (event, data) => send(event, data), cfg });
+        await runAnalysis({ body, emit: (event, data) => send(event, data), cfg, feedback });
       } catch (err) {
         if (err instanceof UserError) {
           send('error', { message: err.message });
@@ -421,6 +423,29 @@ async function handleApi(req, res, url) {
   }
   const cfg = PUBLIC_MODE ? loadConfigForUser(user.id) : loadConfig();
   const casesDir = PUBLIC_MODE ? userCasesDir(user.id) : CASES_DIR;
+  const feedbackFile = PUBLIC_MODE ? path.join(userDirFor(user.id), 'feedback.json') : path.join(DATA_DIR, 'feedback.json');
+
+  if (pathname === '/api/feedback' && method === 'POST') {
+    if (PUBLIC_MODE) {
+      const rl = rateLimit(`feedback:${user.id}`, 40, 60 * 1000);
+      if (!rl.ok) { tooMany(res, rl.retryAfter); return true; }
+    }
+    const body = await readJson(req, 100_000);
+    try {
+      const data = recordFeedback(feedbackFile, {
+        entryId: body.entryId,
+        score: body.score,
+        specialty: body.specialty,
+        setting: body.setting,
+        sources: body.sources
+      });
+      const summary = summarizeFeedback(data, { specialty: body.specialty, setting: body.setting });
+      sendJson(res, 200, { ok: true, count: Object.keys(data.entries || {}).length, summary });
+    } catch (err) {
+      sendJson(res, 400, { error: err.message || 'Geri bildirim kaydedilemedi.' });
+    }
+    return true;
+  }
 
   if (pathname === '/api/account' && method === 'DELETE') {
     if (!PUBLIC_MODE) {
@@ -485,7 +510,7 @@ async function handleApi(req, res, url) {
         return true;
       }
     }
-    handleAnalyze(req, res, { cfg });
+    handleAnalyze(req, res, { cfg, feedback: readFeedback(feedbackFile) });
     return true;
   }
 
