@@ -189,11 +189,11 @@ function renderTopbar() {
   const ready = Boolean(cfg?.configured);
   const dotTitle = ready ? `AI hazır: ${providerLabel(cfg.provider)}${cfg.model ? ' · ' + cfg.model : ''}` : 'AI yapılandırılmadı — yerel güvenlik modu';
   el.innerHTML = `
-    <div class="tb-brand" title="KlinikRehber">
+    <button type="button" class="tb-brand tb-brand-btn" data-action="go-home" title="Ana sayfa" aria-label="Ana sayfaya dön">
       ${BRAND_SVG}
       <span class="tb-name">KlinikRehber</span>
       <span class="status-dot ${ready ? 'ready' : ''}" title="${esc(dotTitle)}" aria-label="${esc(dotTitle)}"></span>
-    </div>
+    </button>
     <div class="tb-profile">
       <select id="profileSpecialty" class="select select-compact" title="Uzmanlık / birim" aria-label="Uzmanlık / birim">
         ${SPECIALTIES.map((s) => `<option value="${s.id}" ${s.id === state.profile.specialty ? 'selected' : ''}>${esc(s.label)}</option>`).join('')}
@@ -1067,6 +1067,7 @@ function renderResultToolbar(entries, index) {
   const sourceCount = (entry.sources || []).length;
   return `<div class="result-toolbar">
     <div class="toolbar-left">
+      <button type="button" class="btn btn-ghost btn-sm home-btn" data-action="go-home" title="Ana sayfaya dön" aria-label="Ana sayfaya dön">${icon('home')} <span class="btn-label">Ana sayfa</span></button>
       ${tabs}
       ${state.caseData?.title && !isAutoCaseTitle(state.caseData.title) ? `<button type="button" class="chip chip-amber case-title-chip" data-action="open-rename-case" title="Vaka / hasta adını düzenle">${icon('user')} <span>${esc(state.caseData.title)}</span></button>` : ''}
       ${meta.profile?.label ? `<span class="chip chip-blue">${icon('stethoscope')} ${esc(meta.profile.label)}</span>` : ''}
@@ -1320,7 +1321,7 @@ function settingsModalHtml() {
           ${window.webkit?.messageHandlers?.klinikNative ? `<div class="modal-actions-bar"><button type="button" class="btn btn-ghost btn-sm" data-action="native-server">${icon('refresh')} Sunucu adresini değiştir (iOS)</button></div>` : ''}
           <div class="settings-section" style="margin-top:18px">
             <div class="settings-title">${icon('info')} Hızlı kullanım</div>
-            <div class="inline-note"><b>Kısayollar:</b> <kbd>Ctrl+Enter</kbd> değerlendir/güncelle · <kbd>Alt+N</kbd> yeni hasta · <kbd>Alt+K</kbd> vakalar · <kbd>Alt+T</kbd> tema · <kbd>Alt+S</kbd> ayarlar · <kbd>Esc</kbd> kapat.<br><b>Fotoğraf:</b> Takip kutusuna veya forma görsel yapıştırabilir (<kbd>Ctrl+V</kbd>) ya da sürükleyip bırakabilirsiniz (en fazla 4).</div>
+            <div class="inline-note"><b>Kısayollar:</b> <kbd>Ctrl+Enter</kbd> değerlendir/güncelle · <kbd>Alt+N</kbd> yeni hasta · <kbd>Alt+H</kbd> ana sayfa · <kbd>Alt+K</kbd> vakalar · <kbd>Alt+T</kbd> tema · <kbd>Alt+S</kbd> ayarlar · <kbd>Esc</kbd> kapat.<br><b>Fotoğraf:</b> Takip kutusuna veya forma görsel yapıştırabilir (<kbd>Ctrl+V</kbd>) ya da sürükleyip bırakabilirsiniz (en fazla 4).</div>
             ${!isStandalone ? `<div class="inline-note" style="margin-top:6px"><b>Telefona ekle:</b> iPhone Safari → Paylaş → Ana Ekrana Ekle · Android Chrome → menü → Uygulamayı yükle.</div>` : ''}
           </div>
         </div>
@@ -1527,7 +1528,14 @@ async function refreshCases() {
 }
 
 function rememberLastCase(id) { try { if (id) localStorage.setItem(LS_LAST_CASE, id); else localStorage.removeItem(LS_LAST_CASE); } catch { /* yoksay */ } }
-function setHash(id) { try { history.replaceState(null, '', id ? `#vaka=${encodeURIComponent(id)}` : location.pathname + location.search); } catch { /* yoksay */ } }
+function setHash(id, push = false) {
+  try {
+    const target = id ? `#vaka=${encodeURIComponent(id)}` : location.pathname + location.search;
+    const current = location.pathname + location.search + location.hash;
+    if (push && current !== target) history.pushState({ caseId: id || null }, '', target);
+    else history.replaceState({ caseId: id || null }, '', target);
+  } catch { /* yoksay */ }
+}
 
 function isBlankCase(c) {
   if (!c) return false;
@@ -1536,7 +1544,7 @@ function isBlankCase(c) {
   return !p.complaints && !p.history && !p.knownDiagnosis && !p.age && !Object.values(p.vitals || {}).some(Boolean);
 }
 
-function selectCase(c) {
+function selectCase(c, push = false) {
   state.caseData = c;
   state.caseData.entries = Array.isArray(c.entries) ? c.entries : [];
   state.caseData.customSources = Array.isArray(c.customSources) ? c.customSources : [];
@@ -1549,7 +1557,48 @@ function selectCase(c) {
   state.liveEvidence = null;
   state.drawer = null;
   rememberLastCase(c.id);
-  setHash(c.id);
+  setHash(c.id, push);
+}
+
+function goHome(push = true) {
+  const wasHome = !state.caseData;
+  if (state.busy) {
+    try { abortController?.abort(); } catch { /* yoksay */ }
+    resetBusyState();
+  }
+  state.caseData = null;
+  state.activeEntryIndex = null;
+  state.error = null;
+  state.followupDraft = '';
+  state.pendingImages = [];
+  state.initialImages = [];
+  state.liveEvidence = null;
+  state.pendingMode = null;
+  state.pendingFollowup = '';
+  state.lastFailedMode = null;
+  state.drawer = null;
+  state.modal = null;
+  state.modalImage = '';
+  state.copyText = '';
+  rememberLastCase(null);
+  setHash(null, push && !wasHome);
+  applyDrawerState();
+  renderAll();
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+let historySyncBusy = false;
+async function syncFromLocation() {
+  if (state.auth?.authRequired && !state.auth.user) return;
+  if (historySyncBusy) return;
+  const m = location.hash.match(/^#vaka=([a-zA-Z0-9_-]+)$/);
+  if (m) {
+    if (m[1] === state.caseData?.id) return;
+    historySyncBusy = true;
+    try { await loadCase(m[1], false); } finally { historySyncBusy = false; }
+  } else if (state.caseData) {
+    goHome(false);
+  }
 }
 
 async function startNewCase() {
@@ -1573,18 +1622,18 @@ async function startNewCase() {
   state.liveEvidence = null;
   state.drawer = null;
   rememberLastCase(c.id);
-  setHash(c.id);
+  setHash(c.id, true);
   await refreshCases();
   renderAll();
   window.scrollTo({ top: 0, behavior: 'auto' });
   if (window.innerWidth > 760) setTimeout(() => $('#f-complaints')?.focus(), 50);
 }
 
-async function loadCase(id) {
+async function loadCase(id, push = false) {
   if (state.busy) { if (abortController) abortController.abort(); resetBusyState(); }
   try {
     const c = await api(`/api/cases/${encodeURIComponent(id)}`);
-    selectCase(c);
+    selectCase(c, push);
     renderAll();
     window.scrollTo({ top: 0, behavior: 'auto' });
   } catch (err) {
@@ -1612,7 +1661,7 @@ async function useSample(sampleId) {
   state.initialImages = [];
   state.drawer = null;
   rememberLastCase(c.id);
-  setHash(c.id);
+  setHash(c.id, true);
   await refreshCases();
   renderTopbar();
   updateProfileDOM();
@@ -2045,8 +2094,9 @@ async function handleActionClick(e) {
   if (action === 'close-drawers') { setDrawer(null); return; }
   switch (action) {
     case 'new-case': await startNewCase(); break;
+    case 'go-home': goHome(true); break;
     case 'open-cases': setDrawer(state.drawer === 'cases' ? null : 'cases'); break;
-    case 'load-case': await loadCase(el.dataset.id); break;
+    case 'load-case': await loadCase(el.dataset.id, true); break;
     case 'use-sample': await useSample(el.dataset.id); break;
     case 'delete-case': openConfirmDelete(el.dataset.id); break;
     case 'confirm-delete-case': await confirmDeleteCase(); break;
@@ -2188,6 +2238,7 @@ function handleKeydown(e) {
     if (e.code === 'KeyK') { e.preventDefault(); if (!state.busy) setDrawer(state.drawer === 'cases' ? null : 'cases'); return; }
     if (e.code === 'KeyS') { e.preventDefault(); if (!state.busy) { closeModal(); openSettings(); } return; }
     if (e.code === 'KeyT') { e.preventDefault(); document.querySelector('.topbar [data-action="toggle-theme"]')?.click(); return; }
+    if (e.code === 'KeyH') { e.preventDefault(); goHome(true); return; }
   }
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     const t = e.target;
@@ -2411,11 +2462,8 @@ async function init() {
   document.addEventListener('paste', handlePasteImages);
   document.addEventListener('dragover', handleDragOverImages);
   document.addEventListener('drop', handleDropImages);
-  window.addEventListener('hashchange', () => {
-    if (state.auth?.authRequired && !state.auth.user) return;
-    const m = location.hash.match(/^#vaka=([a-zA-Z0-9_-]+)$/);
-    if (m && m[1] !== state.caseData?.id && !state.busy) loadCase(m[1]);
-  });
+  window.addEventListener('hashchange', () => { syncFromLocation(); });
+  window.addEventListener('popstate', () => { syncFromLocation(); });
 
   try {
     const auth = await api('/api/auth/me');

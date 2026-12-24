@@ -145,6 +145,10 @@ ul, ol { margin: 0; padding: 0; }
   padding: 10px 26px; background: var(--topbar); backdrop-filter: blur(14px); border-bottom: 1px solid var(--border);
 }
 .tb-brand { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.tb-brand-btn { background: transparent; border: 0; padding: 0; margin: 0; cursor: pointer; color: inherit; font: inherit; text-align: left; border-radius: 10px; }
+.tb-brand-btn:hover .tb-name { color: var(--accent); }
+.tb-brand-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.home-btn .icon { width: 17px; height: 17px; }
 .tb-brand .brand-mark { width: 34px; height: 34px; color: var(--text); }
 .tb-name { font-size: 20px; font-weight: 750; letter-spacing: -0.015em; }
 .status-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; flex: 0 0 auto; background: var(--standby); box-shadow: 0 0 0 3px var(--standby-bg); }
@@ -806,6 +810,8 @@ html { -webkit-text-size-adjust: 100%; }
   .pending-img { width: 72px; height: 72px; }
   .entry-img-btn { width: 88px; height: 88px; }
   .entry-images-card .qcard { padding-bottom: 12px; }
+  .home-btn .btn-label { display: none; }
+  .home-btn { padding: 8px 10px; }
   .topbar { -webkit-backdrop-filter: blur(14px); }
   .followup-bar textarea { min-height: 52px; }
 }
