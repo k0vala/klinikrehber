@@ -278,6 +278,7 @@ ul, ol { margin: 0; padding: 0; }
 .followup-bar textarea { flex: 1; min-height: 48px; max-height: 160px; resize: vertical; padding: 11px 14px; font-size: 15px; border-radius: 11px; background: var(--input); border: 1px solid var(--border); outline: none; line-height: 1.45; color: var(--text); }
 .followup-bar textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .followup-bar .btn { flex: 0 0 auto; padding-left: 18px; padding-right: 18px; }
+kbd { display: inline-block; font-family: var(--mono); font-size: 11.5px; font-weight: 700; padding: 1px 5px; border-radius: 5px; border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-soft); line-height: 1.45; }
 .attach-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; }
 .followup-form .attach-row { margin: 8px 0 0; }
 .quick-card .attach-row { margin: 8px 0 4px; }

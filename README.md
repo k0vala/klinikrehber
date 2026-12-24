@@ -27,7 +27,7 @@ node server.mjs               # tarayıcıyı açar (yerel mod)
 node server.mjs --no-open     # tarayıcıyı açmaz
 set PORT=5000 && node server.mjs
 Baslat-HerkeseAcik.bat        # Windows: çok kullanıcılı mod (yerel ağ testi)
-node --test test/             # 46 otomatik test
+node --test test/             # 47 otomatik test
 ```
 
 Veri klasörü: `KLINIK_DATA_DIR` ortam değişkeniyle değiştirilebilir (varsayılan `./data`). Herkese açık modda her kullanıcının vakaları `data/auth/users/<id>/cases/` altında ayrı tutulur; API anahtarları kullanıcı klasöründe AES-256-GCM ile şifrelenir.
@@ -49,6 +49,8 @@ Sonuç ekranının üstündeki tek satırlık **“Tetkik sonucu / görüntülem
 - **Kaynaklar** butonu veya metindeki `[n]` atıfına tıklama: sağ çekmecede numaralı kaynak kartları (tür, kurum, yıl, atıf sayısı, PMID/DOI, özet, bağlantılar), literatür arama sorguları ve alternatif başvuru bağlantıları.
 - **Vakalar** butonu: sol çekmecede yalnızca size ait kayıtlı vakalar; arama kutusuyla başlık/hasta adı/yaş/şikayete göre süzün, tıklayınca açılır, çöp kutusuyla silinir. Her değerlendirme otomatik kaydedilir. Herkese açık modda her hesabın vakaları ayrı klasördedir; kimse başkasının vakasını göremez.
 - **Hesap (herkese açık mod):** E-posta + şifre ile kayıt/giriş; **Ayarlar → Hesabımı sil** şifre doğrulamasıyla tüm vakaları, ayarları ve anahtarları kalıcı siler. Kayıtlar davet koduna kapatılabilir.
+- **Gizli erişim linki:** `KLINIK_LINK_TOKEN` doluysa uygulamaya yalnızca `https://<alan>/g/<token>` linkiyle girilir; linki olmayanlar ve arama motorları 404 görür (`X-Robots-Tag: noindex`, `robots.txt` kapalı). iOS uygulamasında sunucu adresi olarak bu tam link girilir. Ayrıntı: [`DEPLOY.md`](DEPLOY.md) ve [`EASYPANEL.md`](EASYPANEL.md).
+- **Hızlı kullanım:** `Ctrl+Enter` değerlendir/güncelle · `Alt+N` yeni hasta · `Alt+K` vakalar · `Alt+T` tema · `Alt+S` ayarlar · `Esc` kapat. Takip kutusuna veya forma **görsel yapıştırma (Ctrl+V)** ya da **sürükle-bırak** desteklenir.
 - **Fotoğraf:** Yeni hasta formunda veya takip kutusunda **“Fotoğraf ekle”**; en fazla 4 görsel, 1800 px’e küçültülür ve JPEG’e çevrilir (konum/EXIF silinir). Fotoğraflar değerlendirme kaydıyla saklanır, büyütmek için küçük resme tıklanır. Görüntü desteklemeyen modelde değerlendirme yazılı bilgiyle devam eder ve bunu belirtir.
 - **Tekrar dene:** Değerlendirme hata verir veya iptal edilirse hata şeridinde “Tekrar dene” düğmesi çıkar; aynı girişi (fotoğraflar dahil) yeniden gönderir.
 - **Ayarlar**: sağlayıcı/model, API anahtarı, rol notu, literatür kaynak/yıl sayısı, NCBI anahtarı.
@@ -172,8 +174,8 @@ KlinikRehber/
 ├─ shared/specialties.mjs, shared/labs.mjs  # nitel lab ifadeleri (artmış/azalmış/yükselmiş…)
 ├─ public/                    # index.html, styles.css, app.js, manifest, sw.js, legal.html, icons/, js/
 ├─ ios/                       # Xcode projesi (SwiftUI + WKWebView), build-ipa.sh, README
-├─ Dockerfile / render.yaml / .env.example / DEPLOY.md / Baslat-HerkeseAcik.bat
-├─ test/                      # 46 test + mock LLM
+├─ Dockerfile / docker-compose.yml / render.yaml / .env.example / DEPLOY.md / EASYPANEL.md / Baslat-HerkeseAcik.bat / Baslat-LAN.bat
+├─ test/                      # 47 test + mock LLM
 ├─ data/                      # çalışma zamanı verileri (git dışı)
 └─ Baslat.bat / package.json / README.md
 ```
@@ -194,6 +196,7 @@ node --test test/
 - `scores.test.mjs`: CURB-65, qSOFA ve şok indeksi hesabı; boş alanların normal kabul edilmesi; olumsuz ifadelerin (“konfüzyon yok”) puana katılmaması; AI’ın hatalı puanının yerel doğrulanmış puanla düzeltilmesi.
 - `images.test.mjs`: fotoğraf doğrulama (JPEG/PNG/WebP, boyut, en fazla 4), yalnızca fotoğrafla takip isteği, geçersiz fotoğrafın reddi.
 - `auth.test.mjs`: herkese açık modda kayıt/giriş/çıkış, kullanıcı başına vaka izolasyonu, ayar ve API anahtarının şifreli saklanması, SSRF/taban URL engeli, yabancı Origin reddi, hesap silme.
+- `gate.test.mjs`: gizli erişim linki — token’sız her istek 404, yanlış token 404, doğru `/g/<token>` çerez verip yönlendiriyor, çerezle uygulama/API açılıyor, `X-Robots-Tag` ve `robots.txt` kapalı.
 - `sources.test.mjs`: NHS UK arama sonuçlarının resmi sayfaya çözümlenmesi; FDA/openFDA etiketlerinden endikasyon, doz, kontrendikasyon ve bağlantı çıkarımı.
 - `pipeline.test.mjs`: sahte (mock) LLM ile ilk değerlendirme, takip turu, yeni alanlar, AI yokken yerel mod, hatalı istek doğrulaması.
 

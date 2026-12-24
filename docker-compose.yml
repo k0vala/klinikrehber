@@ -1,0 +1,41 @@
+services:
+  klinikrehber:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: "4173"
+      HOST: 0.0.0.0
+      KLINIK_PUBLIC: "1"
+      KLINIK_DATA_DIR: /data
+      KLINIK_COOKIE_SECURE: "1"
+      KLINIK_TRUST_PROXY: "1"
+      KLINIK_SECRET: ${KLINIK_SECRET:?KLINIK_SECRET gerekli}
+      KLINIK_LINK_TOKEN: ${KLINIK_LINK_TOKEN:-}
+      KLINIK_ALLOW_REGISTRATION: ${KLINIK_ALLOW_REGISTRATION:-1}
+      KLINIK_INVITE_CODE: ${KLINIK_INVITE_CODE:-}
+      KLINIK_MAX_USERS: ${KLINIK_MAX_USERS:-0}
+      KLINIK_ANALYZE_PER_MIN: ${KLINIK_ANALYZE_PER_MIN:-12}
+      OPENCODE_GO_API_KEY: ${OPENCODE_GO_API_KEY:-}
+      OPENCODE_GO_ORG_ID: ${OPENCODE_GO_ORG_ID:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENFDA_API_KEY: ${OPENFDA_API_KEY:-}
+      NCBI_API_KEY: ${NCBI_API_KEY:-}
+    volumes:
+      - klinik_data:/data
+    expose:
+      - "4173"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:4173/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  klinik_data:

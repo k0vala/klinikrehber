@@ -26,6 +26,8 @@ services:
         value: "1"
       - key: KLINIK_INVITE_CODE
         sync: false
+      - key: KLINIK_LINK_TOKEN
+        sync: false
       - key: KLINIK_ANALYZE_PER_MIN
         value: "12"
       - key: OPENFDA_API_KEY

@@ -2,6 +2,7 @@
 // KlinikRehber — yerel ve herkese açık (çok kullanıcılı) sunucu. Bağımlılık yok; Node 20+.
 
 import http from 'node:http';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
@@ -32,7 +33,8 @@ import {
   clearSessionCookie,
   deleteUserAccount,
   getAuthPolicy,
-  userCasesDir
+  userCasesDir,
+  parseCookieHeader
 } from './server/auth.mjs';
 import {
   loadConfigForUser,
@@ -41,8 +43,10 @@ import {
   isAllowedPublicProvider
 } from './server/user-config.mjs';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const PUBLIC_MODE = ['1', 'true', 'yes'].includes(String(process.env.KLINIK_PUBLIC || '').toLowerCase());
+const LINK_TOKEN = String(process.env.KLINIK_LINK_TOKEN || '').trim();
+const GATE_COOKIE = 'kr_gate';
 const MAX_BODY_ANALYZE = 12_000_000;
 const MAX_BODY_DEFAULT = 14_000_000;
 const MAX_BODY_AUTH = 20_000;
@@ -65,6 +69,7 @@ function securityHeaders(req, res) {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
   res.setHeader(
     'Content-Security-Policy',
@@ -524,6 +529,43 @@ async function onRequest(req, res) {
     res.end('Geçersiz istek');
     return;
   }
+  // Gizli erişim linki: KLINIK_LINK_TOKEN doluysa yalnızca /g/<token> ile çerez alanlar girebilir.
+  if (LINK_TOKEN) {
+    const method = req.method || 'GET';
+    const gateMatch = url.pathname.match(/^\/g\/([^/]+)\/?$/);
+    if (gateMatch && (method === 'GET' || method === 'HEAD')) {
+      let given = '';
+      try { given = decodeURIComponent(gateMatch[1]); } catch { given = ''; }
+      const a = Buffer.from(given);
+      const b = Buffer.from(LINK_TOKEN);
+      const ok = a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+      if (ok) {
+        const secret = process.env.KLINIK_SECRET || LINK_TOKEN;
+        const val = crypto.createHmac('sha256', secret).update(`klinik-gate:${LINK_TOKEN}`).digest('hex');
+        const cookie = `${GATE_COOKIE}=${val}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000${isSecureCookie(req) ? '; Secure' : ''}`;
+        res.writeHead(302, { Location: '/', 'Set-Cookie': cookie, 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('Bulunamadı');
+      return;
+    }
+    const allowedWithoutGate = url.pathname === '/api/health' || url.pathname === '/robots.txt';
+    if (!allowedWithoutGate) {
+      const secret = process.env.KLINIK_SECRET || LINK_TOKEN;
+      const expected = crypto.createHmac('sha256', secret).update(`klinik-gate:${LINK_TOKEN}`).digest('hex');
+      const given = parseCookieHeader(req.headers.cookie)[GATE_COOKIE] || '';
+      const a = Buffer.from(given);
+      const b = Buffer.from(expected);
+      const ok = a.length === b.length && a.length > 0 && crypto.timingSafeEqual(a, b);
+      if (!ok) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+        res.end('Bulunamadı');
+        return;
+      }
+    }
+  }
   try {
     if (url.pathname.startsWith('/api/')) {
       const handled = await handleApi(req, res, url);
@@ -624,6 +666,7 @@ try {
   }
   console.log(`  Veri klasörü: ${DATA_DIR}`);
   console.log(`  Mod: ${PUBLIC_MODE ? 'herkese açık (hesap + kullanıcı başına veri)' : 'yerel (tek kullanıcı)'}`);
+  if (LINK_TOKEN) console.log('  Gizli erişim: yalnızca /g/<KLINIK_LINK_TOKEN> bağlantısıyla girilir (diğer istekler 404).');
   console.log(`  AI sağlayıcısı: ${pc.provider} · ${pc.model}${pc.configured ? ' (hazır)' : ' (yapılandırılmadı - yerel güvenlik modu)'}`);
   if (PUBLIC_MODE) {
     console.log(`  Kayıt: ${getAuthPolicy().registrationOpen ? 'açık' : 'kapalı'}${getAuthPolicy().inviteRequired ? ' (davet kodu gerekli)' : ''}`);

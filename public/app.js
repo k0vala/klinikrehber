@@ -522,7 +522,7 @@ function renderPatientForm() {
     <div class="attach-row">
       <label class="btn btn-ghost btn-sm attach-btn" for="initialPhotoInput">${icon('camera')} Tetkik / görüntüleme fotoğrafı ekle</label>
       <input id="initialPhotoInput" class="file-input" type="file" accept="image/*" multiple>
-      <span class="attach-hint">İsteğe bağlı · en fazla 4 · otomatik sıkıştırılır (konum/EXIF silinir)</span>
+      <span class="attach-hint">İsteğe bağlı · en fazla 4 · yapıştır / sürükle-bırak · otomatik sıkıştırma (EXIF silinir)</span>
     </div>
     <div id="pendingInitialImages" class="pending-images-wrap">${renderPendingImages('initial')}</div>
     <details class="more-fields" ${p.history || p.knownDiagnosis ? 'open' : ''}>
@@ -613,16 +613,15 @@ async function compressImageFile(file) {
     height: h
   };
 }
-async function handleImageSelect(input, scope) {
-  const files = [...(input?.files || [])];
-  if (input) input.value = '';
-  if (!files.length) return;
+async function addImageFiles(files, scope) {
+  const list0 = [...(files || [])];
+  if (!list0.length) return;
   const key = scope === 'initial' ? 'initialImages' : 'pendingImages';
   const list = state[key] || (state[key] = []);
   if (list.length >= 4) { toast('En fazla 4 fotoğraf eklenebilir.', 'info'); return; }
   const room = 4 - list.length;
   let added = 0;
-  for (const file of files.slice(0, room)) {
+  for (const file of list0.slice(0, room)) {
     try {
       list.push(await compressImageFile(file));
       added++;
@@ -630,8 +629,62 @@ async function handleImageSelect(input, scope) {
       toast(err.message || 'Fotoğraf eklenemedi.', 'err', 4200);
     }
   }
-  if (files.length > room) toast('En fazla 4 fotoğraf eklenebilir; fazlası eklenmedi.', 'info', 3600);
-  if (added) refreshPendingImages(scope);
+  if (list0.length > room) toast('En fazla 4 fotoğraf eklenebilir; fazlası eklenmedi.', 'info', 3600);
+  if (added) {
+    refreshPendingImages(scope);
+    if (scope === 'followup') {
+      const lbl = document.querySelector('label[for="followupPhotoInput"]');
+      if (lbl) lbl.innerHTML = `${icon('camera')} Fotoğraf ekle (${list.length}/4)`;
+    }
+    toast(`${added} fotoğraf eklendi.`, 'ok', 1800);
+  }
+}
+async function handleImageSelect(input, scope) {
+  const files = [...(input?.files || [])];
+  if (input) input.value = '';
+  await addImageFiles(files, scope);
+}
+
+function currentImageScope() {
+  if (!state.caseData || state.busy || state.modal) return null;
+  if (state.auth?.authRequired && !state.auth.user) return null;
+  return (state.caseData.entries || []).length ? 'followup' : 'initial';
+}
+function clipboardImageFiles(e) {
+  const out = [];
+  for (const item of [...(e.clipboardData?.items || [])]) {
+    if (item.kind === 'file' && String(item.type || '').startsWith('image/')) {
+      const f = item.getAsFile();
+      if (f) out.push(f);
+    }
+  }
+  return out;
+}
+function handlePasteImages(e) {
+  const files = clipboardImageFiles(e);
+  if (!files.length) return;
+  const scope = currentImageScope();
+  if (!scope) return;
+  e.preventDefault();
+  addImageFiles(files, scope).catch((err) => toast(err.message || 'Fotoğraf eklenemedi.', 'err'));
+}
+function isImageDropZone(target) {
+  return Boolean(target?.closest?.('#caseForm, #followupForm, .followup-bar'));
+}
+function handleDragOverImages(e) {
+  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+  if (!isImageDropZone(e.target)) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
+}
+function handleDropImages(e) {
+  if (![...(e.dataTransfer?.types || [])].includes('Files')) return;
+  if (!isImageDropZone(e.target)) return;
+  e.preventDefault();
+  const scope = currentImageScope();
+  const files = [...(e.dataTransfer?.files || [])].filter((f) => String(f.type || '').startsWith('image/'));
+  if (!scope || !files.length) { toast('Yalnızca görsel dosyaları bırakabilirsiniz (JPEG/PNG/WebP).', 'info', 3000); return; }
+  addImageFiles(files, scope).catch((err) => toast(err.message || 'Fotoğraf eklenemedi.', 'err'));
 }
 
 const debouncedDraftSave = debounce(() => { if (state.caseData && !state.busy) saveCaseNow(state.caseData).then(refreshCases).catch(() => {}); }, 700);
@@ -1053,7 +1106,7 @@ function renderFollowupBar() {
     <div class="attach-row">
       <label class="btn btn-ghost btn-sm attach-btn" for="followupPhotoInput">${icon('camera')} Fotoğraf ekle${imgCount ? ` (${imgCount}/4)` : ''}</label>
       <input id="followupPhotoInput" class="file-input" type="file" accept="image/*" multiple>
-      <span class="attach-hint">Lab / görüntüleme raporu fotoğrafı · en fazla 4 · yalnızca görsel</span>
+      <span class="attach-hint">Lab / görüntüleme raporu fotoğrafı · en fazla 4 · yapıştır veya sürükle-bırak</span>
     </div>
     <div id="pendingFollowupImages" class="pending-images-wrap">${renderPendingImages('followup')}</div>
   </form>
@@ -1212,6 +1265,7 @@ function settingsModalHtml() {
   const current = providerMeta(cfg.provider) || {};
   const isPublic = Boolean(state.auth?.authRequired);
   const user = state.auth?.user;
+  const isStandalone = Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator.standalone === true);
   return `<div class="modal-overlay" data-action="modal-backdrop">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
       <div class="modal-head">
@@ -1264,6 +1318,11 @@ function settingsModalHtml() {
             </div>
           </div>` : ''}
           ${window.webkit?.messageHandlers?.klinikNative ? `<div class="modal-actions-bar"><button type="button" class="btn btn-ghost btn-sm" data-action="native-server">${icon('refresh')} Sunucu adresini değiştir (iOS)</button></div>` : ''}
+          <div class="settings-section" style="margin-top:18px">
+            <div class="settings-title">${icon('info')} Hızlı kullanım</div>
+            <div class="inline-note"><b>Kısayollar:</b> <kbd>Ctrl+Enter</kbd> değerlendir/güncelle · <kbd>Alt+N</kbd> yeni hasta · <kbd>Alt+K</kbd> vakalar · <kbd>Alt+T</kbd> tema · <kbd>Alt+S</kbd> ayarlar · <kbd>Esc</kbd> kapat.<br><b>Fotoğraf:</b> Takip kutusuna veya forma görsel yapıştırabilir (<kbd>Ctrl+V</kbd>) ya da sürükleyip bırakabilirsiniz (en fazla 4).</div>
+            ${!isStandalone ? `<div class="inline-note" style="margin-top:6px"><b>Telefona ekle:</b> iPhone Safari → Paylaş → Ana Ekrana Ekle · Android Chrome → menü → Uygulamayı yükle.</div>` : ''}
+          </div>
         </div>
         <div class="modal-foot">
           <button type="button" class="btn btn-ghost" data-action="close-modal">Vazgeç</button>
@@ -2123,6 +2182,13 @@ function handleKeydown(e) {
     else if (state.drawer) { e.preventDefault(); setDrawer(null); }
     return;
   }
+  if (state.auth?.authRequired && !state.auth.user) return;
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (e.code === 'KeyN') { e.preventDefault(); if (!state.busy) startNewCase(); return; }
+    if (e.code === 'KeyK') { e.preventDefault(); if (!state.busy) setDrawer(state.drawer === 'cases' ? null : 'cases'); return; }
+    if (e.code === 'KeyS') { e.preventDefault(); if (!state.busy) { closeModal(); openSettings(); } return; }
+    if (e.code === 'KeyT') { e.preventDefault(); document.querySelector('.topbar [data-action="toggle-theme"]')?.click(); return; }
+  }
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     const t = e.target;
     if (t?.id === 'followup-input') { e.preventDefault(); startAnalysis('followup'); }
@@ -2342,6 +2408,9 @@ async function init() {
   document.addEventListener('change', (e) => { handleChange(e); });
   document.addEventListener('input', (e) => { handleInput(e); });
   document.addEventListener('keydown', handleKeydown);
+  document.addEventListener('paste', handlePasteImages);
+  document.addEventListener('dragover', handleDragOverImages);
+  document.addEventListener('drop', handleDropImages);
   window.addEventListener('hashchange', () => {
     if (state.auth?.authRequired && !state.auth.user) return;
     const m = location.hash.match(/^#vaka=([a-zA-Z0-9_-]+)$/);

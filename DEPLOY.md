@@ -15,6 +15,20 @@ Herkese açık modda:
 - Giriş/analiz istekleri hız sınırına tabidir (`KLINIK_ANALYZE_PER_MIN`, varsayılan 12/dk/kullanıcı).
 - `/legal.html` altında kullanım koşulları, KVKK/gizlilik metni ve hesap silme vardır. **Yayına almadan önce köşeli parantezli operatör/iletişim alanlarını doldurun ve hukukçuya inceletin.**
 
+## Gizli erişim linki (yalnızca linki olanlar)
+
+`KLINIK_LINK_TOKEN` ortam değişkenini doldurduğunuzda uygulamaya yalnızca gizli linkle girilir:
+
+```
+https://<alanadiniz>/g/<KLINIK_LINK_TOKEN>
+```
+
+- İlk ziyarette 30 günlük `HttpOnly` erişim çerezi verilir ve `/` adresine yönlendirilir.
+- Linki olmayan ziyaretçiler ve arama motorları tüm adreslerde **404** görür (`X-Robots-Tag: noindex, nofollow`, `robots.txt` kapalı).
+- `KLINIK_PUBLIC=1` ile birlikte kullanıldığında ayrıca hesap girişi gerekir; her kullanıcının vakaları ayrıdır.
+- iOS uygulamasında sunucu adresi olarak gizli linkin tamamını girin.
+- Değer değişirse eski erişim çerezleri geçersiz olur.
+
 ## Yol 1 — Render (en kolay, HTTPS dahil)
 
 1. Bu projeyi GitHub’a push edin.
