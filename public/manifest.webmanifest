@@ -1,0 +1,19 @@
+{
+  "name": "KlinikRehber — Hızlı Klinik Değerlendirme",
+  "short_name": "KlinikRehber",
+  "description": "Hekimler için anamnezden kısa ön tanı, tetkik, skor, yatış/taburcu kararı ve tedavi/Reçete önerisi.",
+  "lang": "tr",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "categories": ["medical", "productivity"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

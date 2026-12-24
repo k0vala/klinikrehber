@@ -1,0 +1,10 @@
+data
+test
+ios
+.github
+node_modules
+*.log
+*.md
+.git
+.env
+.env.*

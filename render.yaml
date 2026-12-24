@@ -1,0 +1,38 @@
+# Render Blueprint — KlinikRehber herkese açık web + kalıcı veri diski
+# Kullanım: Render → New → Blueprint → bu repoyu bağlayın.
+# Not: Disk için en az "starter" plan gerekir.
+services:
+  - type: web
+    name: klinikrehber
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: KLINIK_PUBLIC
+        value: "1"
+      - key: KLINIK_DATA_DIR
+        value: /var/data
+      - key: KLINIK_COOKIE_SECURE
+        value: "1"
+      - key: KLINIK_TRUST_PROXY
+        value: "1"
+      - key: KLINIK_SECRET
+        generateValue: true
+      - key: OPENCODE_GO_API_KEY
+        sync: false
+      - key: OPENCODE_GO_ORG_ID
+        sync: false
+      - key: KLINIK_ALLOW_REGISTRATION
+        value: "1"
+      - key: KLINIK_INVITE_CODE
+        sync: false
+      - key: KLINIK_ANALYZE_PER_MIN
+        value: "12"
+      - key: OPENFDA_API_KEY
+        sync: false
+      - key: NCBI_API_KEY
+        sync: false
+    disk:
+      name: klinik-data
+      mountPath: /var/data
+      sizeGB: 1

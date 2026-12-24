@@ -1,0 +1,16 @@
+{
+  "name": "klinik-rehber",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "KlinikRehber — anamnezden güncel kılavuzlara dayalı tetkik, tedavi ve hasta yönetimi planı üreten, herkese açık web + iOS klinik karar destek uygulaması.",
+  "scripts": {
+    "start": "node server.mjs",
+    "start:no-open": "node server.mjs --no-open",
+    "start:public": "node server.mjs --no-open",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

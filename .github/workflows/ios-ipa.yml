@@ -1,0 +1,30 @@
+name: iOS unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-ipa.yml'
+
+jobs:
+  build-ipa:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode sürümü
+        run: xcodebuild -version
+
+      - name: İmzasız IPA derle
+        working-directory: ios
+        run: |
+          chmod +x build-ipa.sh
+          ./build-ipa.sh
+
+      - name: IPA artefaktını yükle
+        uses: actions/upload-artifact@v4
+        with:
+          name: KlinikRehber-unsigned-ipa
+          path: ios/build/KlinikRehber-unsigned.ipa
+          retention-days: 90
