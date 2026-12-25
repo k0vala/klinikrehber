@@ -53,6 +53,7 @@ const state = {
   copyText: '',
   lastFailedMode: null,
   ratingBusy: false,
+  voiceFallback: null,
   pendingImages: [],
   initialImages: [],
   modalImage: '',
@@ -94,7 +95,8 @@ const voice = {
   silenceTimer: null,
   restartTimer: null,
   recognition: null,
-  lastSummary: ''
+  lastSummary: '',
+  startFailures: 0
 };
 
 // ——— Yardımcılar ————————————————————————————————————————————————
@@ -1250,6 +1252,34 @@ function renderModal() {
   else if (state.modal === 'deleteAccount') root.innerHTML = deleteAccountModalHtml();
   else if (state.modal === 'image') root.innerHTML = imageModalHtml();
   else if (state.modal === 'renameCase') root.innerHTML = renameCaseModalHtml();
+  else if (state.modal === 'voiceFallback') root.innerHTML = voiceFallbackModalHtml();
+}
+function voiceFallbackModalHtml() {
+  const fb = state.voiceFallback || { scope: 'initial', reason: '' };
+  const isFollow = fb.scope === 'followup';
+  return `<div class="modal-overlay" data-action="modal-backdrop">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="voiceFallbackTitle">
+      <div class="modal-head"><div><div class="modal-title" id="voiceFallbackTitle">${icon('mic')} Sesli yazım</div><div class="modal-sub">${isFollow ? 'Takip bilgisini sesle yazdırın' : 'Hasta bilgilerini sesle yazdırın'}</div></div><button type="button" class="icon-btn" data-action="close-modal" aria-label="Kapat">${icon('x')}</button></div>
+      <form id="voiceFallbackForm" novalidate>
+        <div class="modal-body">
+          <div class="info-box amber">${icon('info')}<div>${esc(fb.reason || 'Bu cihazda canlı mikrofon kullanılamıyor.')}<br><b>iPhone’da:</b> Aşağıdaki kutuya dokunun → klavyenin sağ altındaki <b>mikrofon</b> tuşuna basıp konuşun. Yazılan metin kutuya dolar; <b>Uygula</b>’ya basınca bilgiler ilgili alanlara yerleşir ve değerlendirme başlar.</div></div>
+          <div class="field" style="margin-top:12px"><label class="field-label" for="voiceFallbackText">Sesli metin</label><textarea id="voiceFallbackText" class="textarea" rows="5" aria-label="Sesli metin"></textarea></div>
+          <div id="voiceFallbackError" class="form-error" hidden style="margin-top:8px"></div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" data-action="close-modal">Vazgeç</button>
+          <button type="submit" class="btn btn-primary">${icon('sparkles')} Uygula ve ${isFollow ? 'Güncelle' : 'Değerlendir'}</button>
+        </div>
+      </form>
+    </div>
+  </div>`;
+}
+function openVoiceFallback(reason) {
+  const scope = state.caseData && (state.caseData.entries || []).length ? 'followup' : 'initial';
+  state.voiceFallback = { scope, reason: reason || '' };
+  state.modal = 'voiceFallback';
+  renderModal();
+  setTimeout(() => document.getElementById('voiceFallbackText')?.focus(), 90);
 }
 function renameCaseModalHtml() {
   return `<div class="modal-overlay" data-action="modal-backdrop">
@@ -1307,7 +1337,7 @@ function copyModalHtml() {
     </div>
   </div>`;
 }
-function closeModal() { state.modal = null; state.testState = null; state.confirmCaseId = null; state.deleteAccountError = ''; state.modalImage = ''; renderModal(); }
+function closeModal() { state.modal = null; state.testState = null; state.confirmCaseId = null; state.deleteAccountError = ''; state.modalImage = ''; state.voiceFallback = null; renderModal(); }
 function openSettings() { state.modal = 'settings'; state.testState = null; state.showKey = false; renderModal(); setTimeout(() => $('#set-provider')?.focus(), 40); }
 function openInfo() { state.modal = 'info'; renderModal(); }
 
@@ -2170,6 +2200,15 @@ function printCase() {
 function voiceSupported() {
   return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 }
+function voiceUnavailableReason() {
+  if (window.isSecureContext === false) {
+    return 'Sesli yönetim için HTTPS (güvenli bağlantı) gerekir. http://192.168... gibi adreslerde telefon mikrofonu engellenir; alan adınızı HTTPS ile açın.';
+  }
+  if (!voiceSupported()) {
+    return 'Bu tarayıcı/cihaz ses tanımayı desteklemiyor. iPhone’da Safari’yi güncelleyin veya klavyenizin mikrofon tuşunu kullanın.';
+  }
+  return '';
+}
 function snapshotPatient(p = {}) {
   const base = { ...emptyPatient(), ...(p || {}) };
   base.vitals = { ...EMPTY_VITALS, ...((p && p.vitals) || {}) };
@@ -2200,6 +2239,7 @@ function renderVoiceUI() {
   if (!el) return;
   const open = voice.enabled || Boolean(voice.error);
   document.body.classList.toggle('voice-open', open);
+  el.classList.toggle('open', open);
   if (!open) {
     el.innerHTML = '';
     return;
@@ -2348,16 +2388,19 @@ function stopVoiceMode({ silent = false, keepError = false } = {}) {
   voice.finalText = '';
   voice.interimText = '';
   voice.lastSummary = '';
+  voice.startFailures = 0;
   if (!keepError) voice.error = '';
   renderVoiceUI();
   if (!silent) toast('Sesli mod kapatıldı.', 'info', 1800);
 }
 function ensureVoiceRecognizer() {
   if (!voice.enabled || state.busy) return;
-  if (!voiceSupported()) {
+  const reason = voiceUnavailableReason();
+  if (reason) {
     voice.enabled = false;
-    voice.error = 'Bu tarayıcı/cihaz ses tanımayı desteklemiyor. iPhone’da Safari’yi güncelleyin veya klavyenizin mikrofon tuşunu kullanın.';
+    voice.error = reason;
     renderVoiceUI();
+    toast(reason, 'err', 5200);
     return;
   }
   if (voice.recognition) return;
@@ -2436,8 +2479,17 @@ function ensureVoiceRecognizer() {
   };
   try {
     rec.start();
+    voice.startFailures = 0;
   } catch {
     voice.recognition = null;
+    voice.startFailures += 1;
+    if (voice.startFailures >= 2) {
+      voice.enabled = false;
+      voice.error = 'Mikrofon başlatılamadı. Tarayıcı/telefon ayarlarından mikrofon iznini kontrol edin.';
+      renderVoiceUI();
+      toast(voice.error, 'err', 5200);
+      return;
+    }
     clearTimeout(voice.restartTimer);
     voice.restartTimer = setTimeout(() => { if (voice.enabled && !state.busy) ensureVoiceRecognizer(); }, 500);
   }
@@ -2452,24 +2504,41 @@ function startVoiceTurn() {
   voice.interimText = '';
   voice.error = '';
   voice.lastSummary = '';
+  voice.startFailures = 0;
   voice.basePatient = snapshotPatient(state.caseData.patient);
   voice.baseFollowup = voice.scope === 'followup' ? String(document.getElementById('followup-input')?.value || state.followupDraft || '').trim() : '';
   ensureVoiceRecognizer();
   renderVoiceUI();
 }
+function createVoiceCaseLocally(persist = true) {
+  const now = new Date().toISOString();
+  const c = { id: uid(), title: 'Yeni vaka', createdAt: now, updatedAt: now, profile: currentProfilePayload(), patient: emptyPatient(), entries: [], customSources: [] };
+  state.caseData = c;
+  state.activeEntryIndex = null;
+  state.error = null;
+  state.followupDraft = '';
+  state.pendingImages = [];
+  state.initialImages = [];
+  state.liveEvidence = null;
+  state.drawer = null;
+  rememberLastCase(c.id);
+  setHash(c.id, true);
+  renderAll();
+  fillPatientFormDOM(c.patient);
+  if (persist) saveCaseNow(c).then(() => refreshCases()).catch(() => {});
+  return c;
+}
 async function startVoiceMode() {
   if (state.auth?.authRequired && !state.auth.user) return;
   if (state.busy) { toast('Değerlendirme sürüyor; bitmesini bekleyin.', 'info'); return; }
-  if (!voiceSupported()) {
-    voice.error = 'Bu tarayıcı/cihaz ses tanımayı desteklemiyor. iPhone’da Safari’yi güncelleyin veya klavyenizin mikrofon tuşunu kullanın.';
-    voice.enabled = false;
-    renderVoiceUI();
+  const reason = voiceUnavailableReason();
+  if (reason) {
+    // iPhone/PWA'da HTTP veya desteklenmeyen tarayıcı: klavye diktesiyle çalışan yedek pencere
+    openVoiceFallback(reason);
     return;
   }
-  if (!state.caseData) {
-    await startNewCase();
-    if (!state.caseData) return;
-  }
+  // Kullanıcı hareketi içinde (await olmadan) tanımayı başlat: iOS mikrofon izni için gerekli.
+  if (!state.caseData) createVoiceCaseLocally();
   voice.enabled = true;
   voice.error = '';
   startVoiceTurn();
@@ -2605,6 +2674,72 @@ function handleSubmit(e) {
   else if (form.id === 'authForm') submitAuth(e);
   else if (form.id === 'deleteAccountForm') submitDeleteAccount(e);
   else if (form.id === 'renameCaseForm') saveRenameCase(e);
+  else if (form.id === 'voiceFallbackForm') submitVoiceFallback(e);
+}
+
+function submitVoiceFallback(e) {
+  e.preventDefault();
+  const fb = state.voiceFallback;
+  if (!fb) return;
+  const text = ($('#voiceFallbackText')?.value || '').trim();
+  const errEl = $('#voiceFallbackError');
+  if (!text) {
+    if (errEl) { errEl.innerHTML = `${icon('alert')}<div>Önce sesli metni kutuya yazdırın.</div>`; errEl.hidden = false; }
+    $('#voiceFallbackText')?.focus();
+    return;
+  }
+  state.modal = null;
+  state.voiceFallback = null;
+  renderModal();
+  applyVoiceFallbackText(fb.scope, text).catch((err) => toast(err.message || 'Sesli metin uygulanamadı.', 'err'));
+}
+
+async function applyVoiceFallbackText(scope, rawText) {
+  const text = String(rawText || '').trim();
+  if (!text) return;
+  if (state.busy) { toast('Değerlendirme sürüyor; bitmesini bekleyin.', 'info'); return; }
+  if (!state.caseData) createVoiceCaseLocally(false);
+  const parsed = parseVoiceDictation(text, { scope, sex: state.caseData.patient?.sex || '' });
+  if (scope === 'followup' && (state.caseData.entries || []).length) {
+    const patch = parsed.patientPatch || {};
+    const prev = state.caseData.patient || emptyPatient();
+    state.caseData.patient = {
+      ...prev,
+      vitals: { ...(prev.vitals || {}), ...parsed.vitals },
+      history: mergeVoiceText(prev.history, patch.history),
+      knownDiagnosis: mergeVoiceText(prev.knownDiagnosis, patch.knownDiagnosis)
+    };
+    const baseText = String(document.getElementById('followup-input')?.value || state.followupDraft || '').trim();
+    const combined = [baseText, parsed.normalizedText].filter(Boolean).join(' ').trim();
+    state.followupDraft = combined;
+    const ta = document.getElementById('followup-input');
+    if (ta) { ta.value = combined; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+    await saveCaseNow(state.caseData);
+    setTimeout(() => startAnalysis('followup'), 60);
+    return;
+  }
+  const base = snapshotPatient(state.caseData.patient);
+  const patch = parsed.patientPatch || {};
+  const next = {
+    ...base,
+    age: patch.age ?? base.age,
+    sex: patch.sex ?? base.sex,
+    pregnancy: patch.pregnancy ?? base.pregnancy,
+    vitals: { ...base.vitals, ...parsed.vitals },
+    complaints: [base.complaints, parsed.normalizedText].filter(Boolean).join(' ').trim(),
+    history: mergeVoiceText(base.history, patch.history),
+    knownDiagnosis: mergeVoiceText(base.knownDiagnosis, patch.knownDiagnosis),
+    labs: mergeVoiceText(base.labs, parsed.labsText)
+  };
+  if (next.sex !== 'female') next.pregnancy = '';
+  state.caseData.patient = next;
+  state.caseData.entries = [];
+  state.activeEntryIndex = null;
+  state.error = null;
+  renderContent();
+  fillPatientFormDOM(next);
+  await saveCaseNow(state.caseData);
+  setTimeout(() => startAnalysis('initial'), 60);
 }
 
 function handleChange(e) {
