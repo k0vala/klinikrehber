@@ -96,6 +96,28 @@ const voice = {
   restartTimer: null,
   recognition: null,
   lastSummary: '',
+  engine: '',
+  recognizing: false,
+  speechActive: false,
+  recorder: null,
+  recordChunks: [],
+  stream: null,
+  audioCtx: null,
+  sourceNode: null,
+  analyser: null,
+  meterBuf: null,
+  meterStream: null,
+  meterDown: 0,
+  rmsTimer: null,
+  captureTimer: null,
+  turnToken: 0,
+  hadSpeech: false,
+  speechFrames: 0,
+  silenceFrames: 0,
+  noiseFloor: 0.012,
+  speechStartAt: 0,
+  turnStartedAt: 0,
+  recFailures: 0,
   startFailures: 0
 };
 
@@ -2200,14 +2222,398 @@ function printCase() {
 function voiceSupported() {
   return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
 }
+function voiceEngineAvailable() {
+  if (window.isSecureContext === false) return '';
+  if (state.meta?.transcribe?.available === true
+    && window.MediaRecorder
+    && navigator.mediaDevices?.getUserMedia
+    && (window.AudioContext || window.webkitAudioContext)) {
+    return 'recorder';
+  }
+  if (voiceSupported()) return 'speech';
+  return '';
+}
 function voiceUnavailableReason() {
   if (window.isSecureContext === false) {
     return 'Sesli yönetim için HTTPS (güvenli bağlantı) gerekir. http://192.168... gibi adreslerde telefon mikrofonu engellenir; alan adınızı HTTPS ile açın.';
   }
-  if (!voiceSupported()) {
-    return 'Bu tarayıcı/cihaz ses tanımayı desteklemiyor. iPhone’da Safari’yi güncelleyin veya klavyenizin mikrofon tuşunu kullanın.';
+  if (!voiceEngineAvailable()) {
+    return 'Bu tarayıcı/cihaz ses tanımayı desteklemiyor. Klavyenizin mikrofon tuşuyla sesli yazım penceresini kullanabilirsiniz.';
   }
   return '';
+}
+
+const VOICE_RMS_MS = 80;
+const VOICE_RECORDER_MIMES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+  'audio/ogg;codecs=opus',
+  'audio/ogg',
+  'audio/aac'
+];
+function pickRecorderMime() {
+  const MR = window.MediaRecorder;
+  if (!MR) return '';
+  if (typeof MR.isTypeSupported !== 'function') return '';
+  for (const m of VOICE_RECORDER_MIMES) {
+    try { if (MR.isTypeSupported(m)) return m; } catch { /* yoksay */ }
+  }
+  return '';
+}
+function micErrorMessage(err) {
+  const name = String(err?.name || '');
+  if (name === 'NotAllowedError' || name === 'SecurityError' || name === 'PermissionDeniedError') {
+    return 'Mikrofon izni verilmedi. Tarayıcı/telefon ayarlarından bu site için mikrofon iznini açın; ya da klavye mikrofonuyla “Sesli yazım” penceresini kullanın.';
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') return 'Mikrofon bulunamadı.';
+  if (name === 'NotReadableError' || name === 'TrackStartError') return 'Mikrofon şu anda kullanılamıyor (başka bir uygulama kullanıyor olabilir).';
+  if (!navigator.mediaDevices?.getUserMedia) return 'Bu tarayıcı mikrofon kaydını desteklemiyor.';
+  return err?.message || 'Mikrofon başlatılamadı.';
+}
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const s = String(reader.result || '');
+      resolve(s.includes(',') ? s.slice(s.indexOf(',') + 1) : s);
+    };
+    reader.onerror = () => reject(new Error('Ses kaydı okunamadı.'));
+    reader.readAsDataURL(blob);
+  });
+}
+function prewarmAudioContext() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  try {
+    if (!voice.audioCtx) voice.audioCtx = new AC();
+    if (voice.audioCtx.state === 'suspended') voice.audioCtx.resume().catch(() => {});
+  } catch { /* yoksay */ }
+}
+function ensureAudioMeter(stream) {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  try {
+    if (!voice.audioCtx) voice.audioCtx = new AC();
+    if (voice.audioCtx.state === 'suspended') voice.audioCtx.resume().catch(() => {});
+    if (!voice.sourceNode || !voice.analyser || voice.meterStream !== stream) {
+      if (!voice.analyser) {
+        const analyser = voice.audioCtx.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.25;
+        voice.analyser = analyser;
+        voice.meterBuf = new Uint8Array(analyser.fftSize);
+      }
+      try { voice.sourceNode?.disconnect(); } catch { /* yoksay */ }
+      voice.sourceNode = voice.audioCtx.createMediaStreamSource(stream);
+      voice.sourceNode.connect(voice.analyser);
+      voice.meterStream = stream;
+    }
+    return voice.analyser;
+  } catch {
+    return null;
+  }
+}
+function readMicRms() {
+  const a = voice.analyser;
+  const buf = voice.meterBuf;
+  if (!a || !buf) return 0;
+  a.getByteTimeDomainData(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const x = (buf[i] - 128) / 128;
+    sum += x * x;
+  }
+  return Math.sqrt(sum / buf.length);
+}
+function releaseMicStream() {
+  clearTimeout(voice.captureTimer);
+  voice.captureTimer = null;
+  clearInterval(voice.rmsTimer);
+  voice.rmsTimer = null;
+  if (voice.stream) {
+    try { voice.stream.getTracks().forEach((t) => t.stop()); } catch { /* yoksay */ }
+    voice.stream = null;
+  }
+  try { voice.sourceNode?.disconnect(); } catch { /* yoksay */ }
+  voice.sourceNode = null;
+  voice.analyser = null;
+  voice.meterBuf = null;
+  voice.meterStream = null;
+  if (voice.audioCtx) {
+    try { voice.audioCtx.close(); } catch { /* yoksay */ }
+    voice.audioCtx = null;
+  }
+}
+async function ensureMicStream() {
+  if (voice.stream && voice.stream.getAudioTracks().some((t) => t.readyState === 'live')) return voice.stream;
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('Bu tarayıcı mikrofon kaydını desteklemiyor.');
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+  });
+  voice.stream = stream;
+  for (const track of stream.getAudioTracks()) {
+    track.addEventListener('ended', () => {
+      if (voice.stream !== stream) return;
+      voice.stream = null;
+      if (!voice.enabled) return;
+      if (document.visibilityState === 'hidden') {
+        stopRecorderTurn({ keepStream: true });
+        return;
+      }
+      if (!state.busy) handleMicFailure(new Error('Mikrofon bağlantısı kesildi.'));
+    });
+  }
+  return stream;
+}
+function stopRecorderTurn({ keepStream = true } = {}) {
+  voice.turnToken += 1;
+  clearInterval(voice.rmsTimer);
+  voice.rmsTimer = null;
+  clearTimeout(voice.captureTimer);
+  voice.captureTimer = null;
+  const rec = voice.recorder;
+  voice.recorder = null;
+  if (rec) {
+    rec.onstop = null;
+    rec.ondataavailable = null;
+    rec.onerror = null;
+    try { if (rec.state !== 'inactive') rec.stop(); } catch { /* yoksay */ }
+  }
+  voice.recordChunks = [];
+  voice.listening = false;
+  voice.recognizing = false;
+  voice.speechActive = false;
+  if (!keepStream) releaseMicStream();
+}
+function handleMicFailure(err) {
+  const message = micErrorMessage(err);
+  toast(message, 'err', 5200);
+  stopVoiceMode({ silent: true, keepError: true });
+  voice.error = message;
+  renderVoiceUI();
+  openVoiceFallback(message);
+}
+function switchToSpeechOrFallback(message) {
+  stopRecorderTurn({ keepStream: false });
+  if (voiceSupported() && window.isSecureContext !== false) {
+    voice.engine = 'speech';
+    voice.error = '';
+    voice.recFailures = 0;
+    toast('Sesli mod tarayıcının kendi tanımasına geçti.', 'info', 2600);
+    if (voice.enabled && !state.busy) startVoiceTurn();
+    return;
+  }
+  stopVoiceMode({ silent: true, keepError: true });
+  voice.error = message || 'Sesli dikte kullanılamıyor.';
+  renderVoiceUI();
+  openVoiceFallback(voice.error);
+}
+async function requestTranscription(blob) {
+  const audio = await blobToBase64(blob);
+  let res;
+  try {
+    res = await fetch('/api/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ audio, mime: blob.type || '', language: 'tr' })
+    });
+  } catch {
+    const err = new Error('Sunucuya ulaşılamadı; ses metne çevrilemedi.');
+    err.code = 'NETWORK';
+    throw err;
+  }
+  let data = null;
+  try { data = await res.json(); } catch { /* yoksay */ }
+  if (!res.ok || !data?.ok) {
+    const err = new Error(data?.error || `Ses metne çevrilemedi (HTTP ${res.status}).`);
+    err.code = data?.code || (res.status === 503 ? 'TRANSCRIBE_UNAVAILABLE' : res.status === 429 ? 'RATE_LIMITED' : 'TRANSCRIBE_FAILED');
+    throw err;
+  }
+  return String(data.text || '').trim();
+}
+function monitorRecorder(token) {
+  if (token !== voice.turnToken || !voice.enabled || state.busy) return;
+  const rec = voice.recorder;
+  if (!rec || rec.state !== 'recording') return;
+  const now = Date.now();
+  if (!voice.audioCtx || voice.audioCtx.state !== 'running') {
+    // Ses seviyesi geçici olarak ölçülemiyorsa kısa bekle; kalıcıysa sabit kısa parçalarla kaydet
+    voice.meterDown = (voice.meterDown || 0) + 1;
+    if (voice.meterDown >= 10) {
+      if (!voice.hadSpeech) { voice.hadSpeech = true; voice.speechActive = true; voice.speechStartAt = now; }
+      if (now - voice.speechStartAt > 5500) stopRecorderCapture(token);
+    }
+    return;
+  }
+  voice.meterDown = 0;
+  const rms = readMicRms();
+  const elapsed = now - voice.turnStartedAt;
+  if (!voice.hadSpeech) {
+    voice.noiseFloor = Math.max(0.004, Math.min(0.09, voice.noiseFloor * 0.9 + rms * 0.1));
+    const thresh = Math.max(0.024, voice.noiseFloor * 2.3);
+    if (rms > thresh) {
+      voice.speechFrames += 1;
+      if (voice.speechFrames >= 2) {
+        voice.hadSpeech = true;
+        voice.speechActive = true;
+        voice.speechStartAt = now;
+        voice.silenceFrames = 0;
+        renderVoiceUI();
+      }
+    } else {
+      voice.speechFrames = 0;
+    }
+    if (!voice.hadSpeech && elapsed > 24000) {
+      stopRecorderTurn({ keepStream: true });
+      if (voice.enabled && !state.busy && voice.engine === 'recorder') startRecorderTurn({ continueText: true });
+    }
+    return;
+  }
+  const silenceThresh = Math.max(0.014, voice.noiseFloor * 1.55);
+  if (rms < silenceThresh) voice.silenceFrames += 1;
+  else voice.silenceFrames = 0;
+  const speechMs = now - voice.speechStartAt;
+  const silenceMs = voice.silenceFrames * VOICE_RMS_MS;
+  if (speechMs >= 450 && silenceMs >= 1400) { stopRecorderCapture(token); return; }
+  if (elapsed > 32000) stopRecorderCapture(token);
+}
+function stopRecorderCapture(token) {
+  if (token !== voice.turnToken) return;
+  clearInterval(voice.rmsTimer);
+  voice.rmsTimer = null;
+  clearTimeout(voice.captureTimer);
+  voice.captureTimer = null;
+  voice.listening = false;
+  voice.speechActive = false;
+  const rec = voice.recorder;
+  if (!rec || rec.state === 'inactive') {
+    finishRecorderTurn(token, null, voice.hadSpeech);
+    return;
+  }
+  try { rec.stop(); } catch { finishRecorderTurn(token, null, voice.hadSpeech); }
+  renderVoiceUI();
+}
+async function finishRecorderTurn(token, blob, hadSpeech) {
+  if (token !== voice.turnToken || !voice.enabled) return;
+  voice.recorder = null;
+  voice.recordChunks = [];
+  voice.listening = false;
+  if (!hadSpeech || !blob || blob.size < 400) {
+    voice.recognizing = false;
+    renderVoiceUI();
+    if (voice.enabled && !state.busy && voice.engine === 'recorder') startRecorderTurn({ continueText: true });
+    return;
+  }
+  voice.recognizing = true;
+  voice.error = '';
+  updateVoiceButtons();
+  renderVoiceUI();
+  try {
+    const text = await requestTranscription(blob);
+    if (token !== voice.turnToken || !voice.enabled) return;
+    voice.recFailures = 0;
+    voice.recognizing = false;
+    if (!text) {
+      renderVoiceUI();
+      toast('Ses algılanamadı; lütfen tekrar konuşun.', 'info', 2000);
+      if (voice.enabled && !state.busy) startRecorderTurn({ continueText: true });
+      return;
+    }
+    voice.finalText = [voice.finalText, text].filter(Boolean).join(' ').trim();
+    voice.interimText = '';
+    applyVoiceTurnProgress();
+    if (voice.autoRun) scheduleVoiceAutoRun(1100);
+    else if (voice.enabled && !state.busy) startRecorderTurn({ continueText: true });
+  } catch (err) {
+    if (token !== voice.turnToken || !voice.enabled) return;
+    voice.recognizing = false;
+    voice.recFailures += 1;
+    if (err?.code === 'TRANSCRIBE_UNAVAILABLE') {
+      switchToSpeechOrFallback('Sunucu konuşma tanıma motoru kullanılamıyor.');
+      return;
+    }
+    if (voice.recFailures >= 2) {
+      switchToSpeechOrFallback(err?.message || 'Ses metne çevrilemedi.');
+      return;
+    }
+    toast(err?.message || 'Ses metne çevrilemedi; tekrar deneyin.', 'err', 3600);
+    renderVoiceUI();
+    if (voice.enabled && !state.busy) startRecorderTurn({ continueText: true });
+  }
+}
+async function startRecorderTurn({ continueText = false } = {}) {
+  if (!voice.enabled || state.busy || voice.engine !== 'recorder') return;
+  if (!continueText) {
+    voice.finalText = '';
+    voice.interimText = '';
+    voice.lastSummary = '';
+  }
+  voice.error = '';
+  const token = ++voice.turnToken;
+  voice.recognizing = false;
+  voice.listening = false;
+  voice.hadSpeech = false;
+  voice.speechActive = false;
+  voice.speechFrames = 0;
+  voice.silenceFrames = 0;
+  voice.noiseFloor = 0.012;
+  voice.meterDown = 0;
+  voice.recorder = null;
+  voice.recordChunks = [];
+  renderVoiceUI();
+  let stream;
+  try {
+    stream = await ensureMicStream();
+  } catch (err) {
+    if (token !== voice.turnToken) return;
+    handleMicFailure(err);
+    return;
+  }
+  if (token !== voice.turnToken || !voice.enabled || state.busy) return;
+  let rec;
+  try {
+    const mime = pickRecorderMime();
+    rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+  } catch {
+    try { rec = new MediaRecorder(stream); } catch (err2) {
+      if (token === voice.turnToken) handleMicFailure(err2);
+      return;
+    }
+  }
+  const chunks = [];
+  voice.recorder = rec;
+  voice.recordChunks = chunks;
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onerror = () => {
+    if (token !== voice.turnToken) return;
+    finishRecorderTurn(token, null, false);
+  };
+  rec.onstop = () => {
+    if (token !== voice.turnToken) return;
+    const blob = chunks.length ? new Blob(chunks, { type: rec.mimeType || 'application/octet-stream' }) : null;
+    finishRecorderTurn(token, blob, voice.hadSpeech);
+  };
+  try { rec.start(); } catch (err) {
+    if (token === voice.turnToken) handleMicFailure(err);
+    return;
+  }
+  voice.turnStartedAt = Date.now();
+  voice.listening = true;
+  updateVoiceButtons();
+  renderVoiceUI();
+  const meter = ensureAudioMeter(stream);
+  clearInterval(voice.rmsTimer);
+  voice.rmsTimer = setInterval(() => monitorRecorder(token), VOICE_RMS_MS);
+  if (!meter) {
+    // Ses analizi kurulamadıysa sabit kısa parçalarla kaydet
+    voice.hadSpeech = true;
+    voice.speechActive = true;
+    voice.speechStartAt = Date.now();
+    clearTimeout(voice.captureTimer);
+    voice.captureTimer = setTimeout(() => stopRecorderCapture(token), 5500);
+  }
 }
 function snapshotPatient(p = {}) {
   const base = { ...emptyPatient(), ...(p || {}) };
@@ -2230,7 +2636,7 @@ function updateVoiceButtons() {
       btn.title = voice.enabled ? 'Sesli mod açık — kapat' : 'Sesli modu başlat (eller serbest)';
     }
     const lbl = btn.querySelector('.voice-btn-label');
-    if (lbl) lbl.textContent = voice.enabled ? (voice.listening ? 'Dinleniyor…' : (state.busy ? 'İşleniyor…' : 'Sesli mod açık')) : 'Sesle doldur';
+    if (lbl) lbl.textContent = voice.enabled ? (voice.recognizing ? 'Yazıya çevriliyor…' : voice.listening ? 'Dinleniyor…' : (state.busy ? 'İşleniyor…' : 'Sesli mod açık')) : 'Sesle doldur';
   });
 }
 function renderVoiceUI() {
@@ -2253,7 +2659,8 @@ function renderVoiceUI() {
   const interim = voice.interimText || '';
   const status = state.busy
     ? (voice.scope === 'followup' ? 'Takip güncelleniyor…' : 'Değerlendiriliyor…')
-    : voice.listening ? 'Dinleniyor…' : voice.enabled ? 'Sesli mod açık' : 'Sesli mod';
+    : voice.recognizing ? 'Yazıya çevriliyor…'
+      : voice.listening ? 'Dinleniyor…' : voice.enabled ? 'Sesli mod açık' : 'Sesli mod';
   const scopeLabel = voice.scope === 'followup' ? 'Takip' : 'Yeni hasta';
   const actions = [];
   if (voice.finalText && !state.busy) {
@@ -2264,7 +2671,7 @@ function renderVoiceUI() {
     <span class="voice-orb">${icon('mic')}</span>
     <div class="voice-main">
       <div class="voice-status"><span>${esc(status)}</span><span class="voice-live-label">${scopeLabel}</span>${voice.lastSummary && !state.busy ? `<span class="voice-filled">Dolduruldu: ${esc(voice.lastSummary)}</span>` : ''}</div>
-      <div class="voice-text">${spoken ? esc(spoken) : '<span class="voice-placeholder">Konuşmaya başlayın…</span>'}${interim ? ` <span class="voice-interim">${esc(interim)}</span>` : ''}</div>
+      <div class="voice-text">${spoken ? esc(spoken) : voice.recognizing ? '<span class="voice-placeholder">Ses yazıya çevriliyor…</span>' : '<span class="voice-placeholder">Konuşmaya başlayın…</span>'}${interim ? ` <span class="voice-interim">${esc(interim)}</span>` : ''}</div>
     </div>
     <div class="voice-actions">
       <label class="voice-auto-toggle" title="Konuşma bitince otomatik değerlendir/güncelle"><input type="checkbox" id="voiceAutoRun" ${voice.autoRun ? 'checked' : ''}> Oto</label>
@@ -2369,6 +2776,7 @@ function clearVoiceTimers() {
 function pauseVoiceForBusy() {
   clearVoiceTimers();
   detachVoiceRecognizer();
+  stopRecorderTurn({ keepStream: voice.engine === 'recorder' });
   renderVoiceUI();
 }
 function resumeVoiceAfterBusy(delay = 650) {
@@ -2383,12 +2791,16 @@ function resumeVoiceAfterBusy(delay = 650) {
 function stopVoiceMode({ silent = false, keepError = false } = {}) {
   clearVoiceTimers();
   detachVoiceRecognizer();
+  stopRecorderTurn({ keepStream: false });
+  voice.engine = '';
   voice.enabled = false;
   voice.listening = false;
+  voice.recognizing = false;
   voice.finalText = '';
   voice.interimText = '';
   voice.lastSummary = '';
   voice.startFailures = 0;
+  voice.recFailures = 0;
   if (!keepError) voice.error = '';
   renderVoiceUI();
   if (!silent) toast('Sesli mod kapatıldı.', 'info', 1800);
@@ -2462,6 +2874,7 @@ function ensureVoiceRecognizer() {
       updateVoiceButtons();
       renderVoiceUI();
       toast(voice.error, 'err', 5200);
+      openVoiceFallback(voice.error);
     }
   };
   rec.onend = () => {
@@ -2499,14 +2912,22 @@ function startVoiceTurn() {
   if (!state.caseData) return;
   clearVoiceTimers();
   detachVoiceRecognizer();
+  if (voice.engine === 'recorder') stopRecorderTurn({ keepStream: true });
+  else stopRecorderTurn({ keepStream: false });
   voice.scope = (state.caseData.entries || []).length ? 'followup' : 'initial';
   voice.finalText = '';
   voice.interimText = '';
   voice.error = '';
   voice.lastSummary = '';
   voice.startFailures = 0;
+  voice.recFailures = 0;
   voice.basePatient = snapshotPatient(state.caseData.patient);
   voice.baseFollowup = voice.scope === 'followup' ? String(document.getElementById('followup-input')?.value || state.followupDraft || '').trim() : '';
+  if (voice.engine === 'recorder') {
+    startRecorderTurn();
+    renderVoiceUI();
+    return;
+  }
   ensureVoiceRecognizer();
   renderVoiceUI();
 }
@@ -2531,24 +2952,29 @@ function createVoiceCaseLocally(persist = true) {
 async function startVoiceMode() {
   if (state.auth?.authRequired && !state.auth.user) return;
   if (state.busy) { toast('Değerlendirme sürüyor; bitmesini bekleyin.', 'info'); return; }
-  const reason = voiceUnavailableReason();
-  if (reason) {
-    // iPhone/PWA'da HTTP veya desteklenmeyen tarayıcı: klavye diktesiyle çalışan yedek pencere
-    openVoiceFallback(reason);
+  const engine = voiceEngineAvailable();
+  if (!engine) {
+    // HTTPS yok veya desteklenmeyen tarayıcı: klavye diktesiyle çalışan yedek pencere
+    openVoiceFallback(voiceUnavailableReason());
     return;
   }
-  // Kullanıcı hareketi içinde (await olmadan) tanımayı başlat: iOS mikrofon izni için gerekli.
+  // Kullanıcı hareketi içinde (await olmadan) başlat: iOS mikrofon izni için gerekli.
   if (!state.caseData) createVoiceCaseLocally();
   voice.enabled = true;
+  voice.engine = engine;
   voice.error = '';
+  voice.recFailures = 0;
+  if (engine === 'recorder') prewarmAudioContext();
   startVoiceTurn();
-  toast('Sesli mod açıldı. Konuşmaya başlayın; bilgiler ilgili alanlara yazılır.', 'ok', 2800);
+  toast(engine === 'recorder'
+    ? 'Sesli mod açıldı. Konuşun; kayıt yazıya çevrilip otomatik değerlendirilir.'
+    : 'Sesli mod açıldı. Konuşmaya başlayın; bilgiler ilgili alanlara yazılır.', 'ok', 2800);
 }
 async function toggleVoiceMode() {
   if (voice.enabled) stopVoiceMode();
   else await startVoiceMode();
 }
-function scheduleVoiceAutoRun() {
+function scheduleVoiceAutoRun(delay = 2300) {
   clearTimeout(voice.silenceTimer);
   voice.silenceTimer = null;
   if (!voice.autoRun) return;
@@ -2556,13 +2982,14 @@ function scheduleVoiceAutoRun() {
     if (!voice.enabled || state.busy) return;
     if (!voice.finalText.trim()) return;
     runVoiceTurn();
-  }, 2300);
+  }, delay);
 }
 function runVoiceTurn() {
   if (state.busy || !voice.enabled) return;
   if (!state.caseData) return;
   clearVoiceTimers();
   if (!voice.finalText.trim()) { toast('Henüz ses algılanmadı.', 'info'); return; }
+  stopRecorderTurn({ keepStream: voice.engine === 'recorder' });
   applyVoiceTurnProgress();
   const scope = voice.scope;
   detachVoiceRecognizer();
@@ -3037,6 +3464,11 @@ async function init() {
   document.addEventListener('drop', handleDropImages);
   window.addEventListener('hashchange', () => { syncFromLocation(); });
   window.addEventListener('popstate', () => { syncFromLocation(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && voice.enabled && !state.busy && !voice.listening && !voice.recognizing && !voice.recorder) {
+      resumeVoiceAfterBusy(350);
+    }
+  });
 
   try {
     const auth = await api('/api/auth/me');

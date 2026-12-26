@@ -38,6 +38,7 @@ import {
   parseCookieHeader
 } from './server/auth.mjs';
 import { readFeedback, recordFeedback, summarizeFeedback } from './server/feedback.mjs';
+import { transcribeAvailable, transcribeAudioFile, transcribeModelInfo, stopWhisperWorker } from './server/whisper.mjs';
 import {
   loadConfigForUser,
   updateConfigForUser,
@@ -52,6 +53,18 @@ const GATE_COOKIE = 'kr_gate';
 const MAX_BODY_ANALYZE = 12_000_000;
 const MAX_BODY_DEFAULT = 14_000_000;
 const MAX_BODY_AUTH = 20_000;
+const MAX_BODY_TRANSCRIBE = 9_000_000;
+const MAX_AUDIO_BYTES = 6_000_000;
+
+function audioExtForMime(mime) {
+  const m = String(mime || '').toLowerCase();
+  if (m.includes('mp4') || m.includes('m4a') || m.includes('aac')) return '.m4a';
+  if (m.includes('ogg')) return '.ogg';
+  if (m.includes('wav')) return '.wav';
+  if (m.includes('mpeg') || m.includes('mp3')) return '.mp3';
+  if (m.includes('flac')) return '.flac';
+  return '.webm';
+}
 const CASE_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -72,7 +85,7 @@ function securityHeaders(req, res) {
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive, nosnippet');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
   res.setHeader(
     'Content-Security-Policy',
     "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
@@ -341,7 +354,7 @@ async function handleApi(req, res, url) {
   }
 
   if (pathname === '/api/health' && method === 'GET') {
-    sendJson(res, 200, { ok: true, name: 'KlinikRehber', version: VERSION, mode: PUBLIC_MODE ? 'public' : 'local' });
+    sendJson(res, 200, { ok: true, name: 'KlinikRehber', version: VERSION, mode: PUBLIC_MODE ? 'public' : 'local', transcribe: transcribeAvailable() });
     return true;
   }
 
@@ -350,7 +363,8 @@ async function handleApi(req, res, url) {
       version: VERSION,
       mode: PUBLIC_MODE ? 'public' : 'local',
       providers: PUBLIC_MODE ? publicProviders() : Object.values(PROVIDERS),
-      literatureSources: LITERATURE_SOURCE_INFO
+      literatureSources: LITERATURE_SOURCE_INFO,
+      transcribe: transcribeModelInfo()
     });
     return true;
   }
@@ -424,6 +438,68 @@ async function handleApi(req, res, url) {
   const cfg = PUBLIC_MODE ? loadConfigForUser(user.id) : loadConfig();
   const casesDir = PUBLIC_MODE ? userCasesDir(user.id) : CASES_DIR;
   const feedbackFile = PUBLIC_MODE ? path.join(userDirFor(user.id), 'feedback.json') : path.join(DATA_DIR, 'feedback.json');
+
+  if (pathname === '/api/transcribe' && method === 'POST') {
+    const rlKey = PUBLIC_MODE ? `transcribe:${user.id}` : `transcribe:${clientIp(req)}`;
+    const rl = rateLimit(rlKey, 22, 60 * 1000);
+    if (!rl.ok) { tooMany(res, rl.retryAfter, 'Çok fazla sesli dikte isteği. Bir dakika içinde tekrar deneyin.'); return true; }
+    if (!transcribeAvailable()) {
+      sendJson(res, 503, { error: 'Konuşma tanıma motoru bu sunucuda kurulu değil.', code: 'TRANSCRIBE_UNAVAILABLE' });
+      return true;
+    }
+    let body;
+    try { body = await readJson(req, MAX_BODY_TRANSCRIBE); } catch (err) {
+      sendJson(res, err.status || 400, { error: err.message || 'Geçersiz istek.' });
+      return true;
+    }
+    const rawAudio = typeof body.audio === 'string' ? body.audio.replace(/^data:[^;]+;base64,/, '').trim() : '';
+    if (!rawAudio) { sendJson(res, 400, { error: 'Ses kaydı gönderilmedi.' }); return true; }
+    const buf = Buffer.from(rawAudio, 'base64');
+    if (!buf.length) { sendJson(res, 400, { error: 'Ses kaydı boş.' }); return true; }
+    if (buf.length > MAX_AUDIO_BYTES) { sendJson(res, 413, { error: 'Ses kaydı çok uzun.' }); return true; }
+    const mime = String(body.mime || '').toLowerCase().slice(0, 80);
+    const requestedLang = String(body.language || process.env.WHISPER_LANGUAGE || 'tr');
+    const language = /^[a-z]{2,5}(-[a-zA-Z]{2,5})?$/.test(requestedLang) ? requestedLang : 'tr';
+    const ext = audioExtForMime(mime);
+    let tmpFile = '';
+    try {
+      const dir = path.join(os.tmpdir(), 'klinikrehber-voice');
+      await fsp.mkdir(dir, { recursive: true });
+      tmpFile = path.join(dir, `voice-${Date.now()}-${crypto.randomBytes(5).toString('hex')}${ext}`);
+      await fsp.writeFile(tmpFile, buf);
+      const started = Date.now();
+      const result = await transcribeAudioFile(tmpFile, { language, timeoutMs: 110000 });
+      sendJson(res, 200, {
+        ok: true,
+        text: String(result.text || '').trim(),
+        language: result.language || language,
+        duration: result.duration || 0,
+        ms: Date.now() - started
+      });
+    } catch (err) {
+      if (err?.unavailable) {
+        sendJson(res, 503, { error: 'Konuşma tanıma motoru şu anda kullanılamıyor.', code: 'TRANSCRIBE_UNAVAILABLE' });
+      } else if (err?.timeout) {
+        sendJson(res, 504, { error: 'Ses metne çevrilirken zaman aşımı oluştu. Kısa kayıtlarla tekrar deneyin.' });
+      } else {
+        console.error('[transcribe] hata:', err?.message || err);
+        sendJson(res, 422, { error: 'Ses metne çevrilemedi. Kısa ve net konuşmayı deneyin.' });
+      }
+    } finally {
+      if (tmpFile) fsp.unlink(tmpFile).catch(() => {});
+      // Eski geçici ses dosyalarını (1 saatten eski) fırsat buldukça temizle
+      const dir = path.join(os.tmpdir(), 'klinikrehber-voice');
+      fsp.readdir(dir).then((names) => {
+        const cutoff = Date.now() - 60 * 60 * 1000;
+        for (const name of names) {
+          if (!name.startsWith('voice-')) continue;
+          const full = path.join(dir, name);
+          fsp.stat(full).then((st) => { if (st.mtimeMs < cutoff) fsp.unlink(full).catch(() => {}); }).catch(() => {});
+        }
+      }).catch(() => {});
+    }
+    return true;
+  }
 
   if (pathname === '/api/feedback' && method === 'POST') {
     if (PUBLIC_MODE) {
@@ -707,6 +783,7 @@ try {
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     console.log('\nKlinikRehber kapatılıyor');
+    stopWhisperWorker();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 1500).unref();
   });
